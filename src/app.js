@@ -2,6 +2,7 @@
    Wound2Romance Live Research Reader — Core Logic
    Fetches docs/main.docx from GitHub on the fly:
    - Mobile View: Reflowable sectioned reader via Mammoth.js
+     (Splits strictly on Word Heading 1 and Heading 2 styles)
    - Word Format: Faithful Word layout & styling via docx-preview
      (Automatically active on tablet & desktop viewports >= 768px)
    ========================================================= */
@@ -33,48 +34,6 @@
     repo: "w2r_repo_config_v1",
     prefs: "w2r_reader_prefs_v2"
   };
-
-  // Academic section heading patterns (used when Word uses bold/caps paragraphs instead of Heading styles)
-  const ACADEMIC_HEADING_PATTERNS = [
-    /^abstract$/i,
-    /^acknowledg(e)?ments?$/i,
-    /^table of contents$/i,
-    /^chapter\s+([ivxlcdm]+|\d+)(\s*[:\-–—.]\s*.*)?$/i,
-    /^section\s+\d+(\s*[:\-–—.]\s*.*)?$/i,
-    /^introduction$/i,
-    /^background of the study$/i,
-    /^statement of the problem$/i,
-    /^research questions?$/i,
-    /^hypothes(is|es)(\s+of the study)?$/i,
-    /^theoretical framework$/i,
-    /^conceptual framework$/i,
-    /^significance of the study$/i,
-    /^scope and delimitations?$/i,
-    /^definition of terms$/i,
-    /^review of related literature(\s+and\s+studies)?$/i,
-    /^related literature$/i,
-    /^related studies$/i,
-    /^synthesis$/i,
-    /^methodology$/i,
-    /^research methodology$/i,
-    /^research design$/i,
-    /^(respondents|participants|subjects)(\s+of the study)?$/i,
-    /^sampling(\s+(technique|procedure|method))?$/i,
-    /^research instrument(s)?$/i,
-    /^data gathering procedure(s)?$/i,
-    /^data analysis$/i,
-    /^statistical treatment(\s+of data)?$/i,
-    /^ethical considerations?$/i,
-    /^results(\s+and\s+discussion)?$/i,
-    /^findings$/i,
-    /^discussion$/i,
-    /^summary(\s+of\s+findings)?$/i,
-    /^conclusions?$/i,
-    /^recommendations?$/i,
-    /^references$/i,
-    /^bibliography$/i,
-    /^appendi(x|ces)(\s+[a-z0-9]+)?$/i
-  ];
 
   const state = {
     repo: loadJson(STORAGE_KEYS.repo, DEFAULT_REPO),
@@ -409,46 +368,19 @@
   }
 
   /* ---------------------------------------------------------
-     Dual Pipeline: Mammoth.js Sections + Faithful Word Format
+     Dual Pipeline: Strict Word Headings + Faithful Word Format
      --------------------------------------------------------- */
-  function isLikelyAcademicHeading(node) {
+  function isWordHeadingNode(node) {
     if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
     const tag = node.tagName.toLowerCase();
 
+    // Keep Title-styled paragraphs inside the initial overview block rather than splitting
+    if (node.classList.contains("doc-title")) return false;
+
+    // Strictly split on Microsoft Word Heading 1 and Heading 2 styles only
     if (tag === "h1" || tag === "h2") {
-      const txt = node.textContent.trim();
-      return txt.length > 0 && txt.length <= 140;
-    }
-
-    if (tag === "p") {
-      const text = node.textContent.replace(/\s+/g, " ").trim();
-      if (!text || text.length < 3 || text.length > 95) return false;
-      if (/[.?!;:]$/.test(text) && !/^(chapter|section|\d+\.)/i.test(text)) return false;
-
-      for (const pattern of ACADEMIC_HEADING_PATTERNS) {
-        if (pattern.test(text)) return true;
-      }
-
-      const nonEmptyChildren = Array.from(node.childNodes).filter(
-        (c) => !(c.nodeType === Node.TEXT_NODE && !c.textContent.trim())
-      );
-      const isAllBold =
-        nonEmptyChildren.length > 0 &&
-        nonEmptyChildren.every(
-          (c) =>
-            c.nodeType === Node.ELEMENT_NODE &&
-            (c.tagName === "STRONG" || c.tagName === "B")
-        );
-
-      const isAllCaps =
-        text === text.toUpperCase() &&
-        /[A-Z]{3,}/.test(text) &&
-        text.split(" ").length <= 10;
-
-      if ((isAllBold || isAllCaps) && text.split(" ").length <= 12) {
-        if (/^(keywords?|note|source|figure|table)/i.test(text)) return false;
-        return true;
-      }
+      const txt = node.textContent.replace(/\s+/g, " ").trim();
+      return txt.length > 0;
     }
 
     return false;
@@ -471,7 +403,7 @@
       const hasMedia = node.querySelector("img, table");
       if (!text && !hasMedia) return;
 
-      if (isLikelyAcademicHeading(node)) {
+      if (isWordHeadingNode(node)) {
         if (currentSection.nodes.length > 0) {
           sections.push(currentSection);
         }
@@ -632,16 +564,20 @@
   }
 
   function tagWordSectionAnchors() {
-    // Match rendered Word paragraphs/headings to our extracted section titles so Pills & TOC jump cleanly
-    const candidateEls = Array.from(
+    // Match rendered Word headings to our extracted Word Heading 1/2 section titles
+    const headingEls = Array.from(
+      el.wordRenderHost.querySelectorAll("section.docx h1, section.docx h2, section.docx [class*='heading' i]")
+    );
+    const allBlockEls = Array.from(
       el.wordRenderHost.querySelectorAll("section.docx p, section.docx h1, section.docx h2, section.docx h3, section.docx h4")
     );
 
     const normalize = (s) => s.replace(/\s+/g, " ").trim().toLowerCase();
-    let searchStartIdx = 0;
+    let headingSearchIdx = 0;
+    let blockSearchIdx = 0;
 
     state.sections.forEach((sec, secIdx) => {
-      if (secIdx === 0) {
+      if (secIdx === 0 && sec.id === "section-overview") {
         const firstPage = el.wordRenderHost.querySelector("section.docx");
         if (firstPage) firstPage.dataset.w2rSectionIdx = "0";
         return;
@@ -650,12 +586,27 @@
       const targetNorm = normalize(sec.title);
       if (!targetNorm) return;
 
-      for (let i = searchStartIdx; i < candidateEls.length; i++) {
-        const candText = normalize(candidateEls[i].textContent || "");
-        if (candText === targetNorm || (candText.length >= 4 && candText.startsWith(targetNorm))) {
-          candidateEls[i].dataset.w2rSectionIdx = String(secIdx);
-          searchStartIdx = i + 1;
+      // Prefer matching actual Word heading-styled elements first
+      let matched = false;
+      for (let i = headingSearchIdx; i < headingEls.length; i++) {
+        const candText = normalize(headingEls[i].textContent || "");
+        if (candText === targetNorm) {
+          headingEls[i].dataset.w2rSectionIdx = String(secIdx);
+          headingSearchIdx = i + 1;
+          matched = true;
           break;
+        }
+      }
+
+      // Fallback to exact text match across block elements
+      if (!matched) {
+        for (let i = blockSearchIdx; i < allBlockEls.length; i++) {
+          const candText = normalize(allBlockEls[i].textContent || "");
+          if (candText === targetNorm) {
+            allBlockEls[i].dataset.w2rSectionIdx = String(secIdx);
+            blockSearchIdx = i + 1;
+            break;
+          }
         }
       }
     });
@@ -687,7 +638,6 @@
     if (scale !== 1) {
       el.wordRenderHost.style.width = `${naturalWidth}px`;
       el.wordRenderHost.style.transform = `scale(${scale})`;
-      // Adjust viewport height so scaled content doesn't leave blank gap below
       requestAnimationFrame(() => {
         const rect = el.wordRenderHost.getBoundingClientRect();
         if (rect.height > 0) {
@@ -829,7 +779,6 @@
       if (anchor) {
         anchor.scrollIntoView({ behavior: "smooth", block: "start" });
       } else {
-        // Fallback proportional scroll inside Word canvas
         const pages = el.wordRenderHost.querySelectorAll("section.docx");
         if (pages.length > 0 && state.sections.length > 1) {
           const approxPageIdx = Math.min(
