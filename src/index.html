@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light" data-font="serif" data-size="md" data-leading="comfortable" data-layout="mobile">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#ffffff" id="metaThemeColor" />
+  <meta name="description" content="Responsive live research paper reader synced directly with Ironash01/research_wound2romance (docs/main.docx). Supports mobile sectioning and full Word formatting retention." />
+  <title>Wound2Romance — Live Research Reader</title>
+
+  <!-- Google Fonts for crisp academic reading -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="./styles.css" />
+
+  <!-- Mammoth.js for mobile reflowable sectioning with CDN fallback -->
+  <script src="https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js"></script>
+  <script>
+    if (typeof window.mammoth === "undefined") {
+      document.write('<script src="https://unpkg.com/mammoth@1.8.0/mammoth.browser.min.js"><\/script>');
+    }
+  </script>
+
+  <!-- JSZip + docx-preview for faithful Word formatting retention on tablet & desktop -->
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script>
+    if (typeof window.JSZip === "undefined") {
+      document.write('<script src="https://unpkg.com/jszip@3.10.1/dist/jszip.min.js"><\/script>');
+    }
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/docx-preview@0.4.1/dist/docx-preview.min.js"></script>
+  <script>
+    if (typeof window.docx === "undefined") {
+      document.write('<script src="https://unpkg.com/docx-preview@0.4.1/dist/docx-preview.min.js"><\/script>');
+    }
+  </script>
+</head>
+<body>
+  <!-- Reading Progress Bar -->
+  <div class="reading-progress-track" aria-hidden="true">
+    <div class="reading-progress-fill" id="readingProgressFill"></div>
+  </div>
+
+  <!-- Sticky Top App Bar -->
+  <header class="top-header" id="topHeader">
+    <div class="header-main">
+      <div class="brand-group">
+        <button class="icon-btn toc-trigger" id="openTocBtn" aria-label="Open Table of Contents" title="Sections & Table of Contents">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="12" x2="15" y2="12"></line>
+            <line x1="3" y1="18" x2="18" y2="18"></line>
+          </svg>
+        </button>
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <span class="brand-title">Wound2Romance</span>
+            <span class="source-badge" id="sourceBadge" title="Document source">GitHub Live</span>
+          </div>
+          <button class="sync-status-btn" id="syncStatusBtn" title="Click to view commit details or refresh">
+            <span class="status-dot syncing" id="statusDot"></span>
+            <span class="status-label" id="statusLabel">Connecting to GitHub...</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button class="icon-btn" id="refreshBtn" aria-label="Sync latest version from GitHub" title="Fetch latest docs/main.docx">
+          <svg id="refreshIcon" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <polyline points="1 20 1 14 7 14"></polyline>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+        </button>
+
+        <button class="icon-btn" id="toggleSearchBtn" aria-label="Search document" title="Search text">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+        </button>
+
+        <button class="icon-btn" id="openSettingsBtn" aria-label="Reader & Repository Settings" title="Appearance, Layout & Repo Settings">
+          <span class="aa-glyph">Aa</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Collapsible Search Bar -->
+    <div class="search-bar-container hidden" id="searchBarContainer">
+      <div class="search-input-wrap">
+        <svg class="search-inline-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input type="search" id="searchInput" placeholder="Search paper text, authors, keywords..." autocomplete="off" />
+        <span class="search-count" id="searchCount">0 / 0</span>
+        <div class="search-nav-btns">
+          <button type="button" id="prevMatchBtn" aria-label="Previous match" title="Previous match">&#8593;</button>
+          <button type="button" id="nextMatchBtn" aria-label="Next match" title="Next match">&#8595;</button>
+        </div>
+        <button type="button" class="close-search-btn" id="closeSearchBtn" aria-label="Close search">&times;</button>
+      </div>
+    </div>
+
+    <!-- Horizontal Swipeable Section Pills -->
+    <nav class="section-pills-bar" id="sectionPillsBar" aria-label="Document Sections">
+      <div class="section-pills-track" id="sectionPillsTrack">
+        <span class="pill-placeholder">Loading sections...</span>
+      </div>
+    </nav>
+  </header>
+
+  <!-- Main Reader Viewport -->
+  <main class="reader-shell" id="readerShell">
+    <!-- Loading Skeleton State -->
+    <section class="state-card loading-state" id="loadingState" aria-live="polite">
+      <div class="spinner"></div>
+      <h2>Fetching Latest Manuscript</h2>
+      <p>Pulling <code>docs/main.docx</code> from <strong>Ironash01/research_wound2romance</strong> and preparing layout...</p>
+      <div class="skeleton-lines">
+        <div class="sk-line w-75"></div>
+        <div class="sk-line w-100"></div>
+        <div class="sk-line w-90"></div>
+        <div class="sk-line w-60"></div>
+      </div>
+    </section>
+
+    <!-- Error / Private Repo Fallback State -->
+    <section class="state-card error-state hidden" id="errorState" role="alert">
+      <div class="error-icon">!</div>
+      <h2 id="errorTitle">Unable to Load Document</h2>
+      <p id="errorMessage">Could not retrieve <code>docs/main.docx</code> from GitHub.</p>
+      <div class="error-actions">
+        <button class="btn-primary" id="retryFetchBtn">Try Again</button>
+        <button class="btn-secondary" id="errorOpenSettingsBtn">Configure Token / Repo</button>
+      </div>
+      <div class="local-fallback-box">
+        <p class="fallback-hint">Or preview a local <code>.docx</code> file directly on this device:</p>
+        <label class="file-upload-label">
+          <input type="file" id="errorFileInput" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+          <span>Choose Local .docx File</span>
+        </label>
+      </div>
+    </section>
+
+    <!-- Document Content Container -->
+    <article class="document-container hidden" id="documentContainer">
+      <!-- Document Metadata & Layout Toolbar -->
+      <div class="doc-meta-banner" id="docMetaBanner">
+        <div class="meta-pills">
+          <span class="meta-chip" id="metaSectionCount">0 sections</span>
+          <span class="meta-chip" id="metaWordCount">0 words</span>
+          <span class="meta-chip" id="metaReadTime">0 min read</span>
+        </div>
+
+        <div class="banner-controls-group">
+          <!-- Primary Format Switcher: Auto vs Mobile Reader vs Word Format -->
+          <div class="view-mode-switch" role="group" aria-label="Document formatting mode" id="formatModeSwitch">
+            <button type="button" class="mode-btn active" data-format-val="auto" title="Auto: Word Format on Tablet/Desktop, Mobile Reader on Phone">Auto</button>
+            <button type="button" class="mode-btn" data-format-val="mobile" title="Reflowable mobile-friendly sections">Mobile View</button>
+            <button type="button" class="mode-btn" data-format-val="word" title="Retain original Microsoft Word formatting & page layout">Word Format</button>
+          </div>
+
+          <!-- Sub-controls for Mobile Reader mode -->
+          <div class="view-mode-switch" role="group" aria-label="Section display mode" id="mobileSubControls">
+            <button type="button" class="mode-btn active" id="modeAllBtn" data-mode="all">All</button>
+            <button type="button" class="mode-btn" id="modeFocusBtn" data-mode="focus">Focus</button>
+          </div>
+
+          <!-- Sub-controls for Word Format mode (Zoom / Fit) -->
+          <div class="view-mode-switch hidden" role="group" aria-label="Word page zoom" id="wordZoomControls">
+            <button type="button" class="mode-btn active" data-zoom-val="fit" title="Auto-fit page width to viewport">Fit</button>
+            <button type="button" class="mode-btn" data-zoom-val="1" title="Actual 100% Word page scale">100%</button>
+            <button type="button" class="mode-btn" data-zoom-val="1.15" title="Zoom in 115%">115%</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mobile Reflowable Sections Mount Point -->
+      <div class="sections-mount" id="sectionsMount"></div>
+
+      <!-- Faithful Word Formatting Mount Point (docx-preview) -->
+      <div class="word-format-shell hidden" id="wordFormatShell">
+        <div class="word-format-notice" id="wordFormatNotice">
+          <span>Showing original Word layout, fonts, margins &amp; spacing</span>
+          <span class="word-zoom-indicator" id="wordZoomIndicator">Fit to width</span>
+        </div>
+        <div class="word-canvas-viewport" id="wordCanvasViewport">
+          <div class="word-render-host" id="wordRenderHost"></div>
+        </div>
+      </div>
+
+      <!-- Section Focus Bottom Navigation (Mobile View) -->
+      <nav class="focus-nav-bar hidden" id="focusNavBar" aria-label="Section pagination">
+        <button type="button" class="focus-nav-btn prev" id="focusPrevBtn">
+          <span class="nav-dir">&larr; Previous</span>
+          <span class="nav-sec-name" id="focusPrevLabel">None</span>
+        </button>
+        <button type="button" class="focus-nav-btn next" id="focusNextBtn">
+          <span class="nav-dir">Next &rarr;</span>
+          <span class="nav-sec-name" id="focusNextLabel">None</span>
+        </button>
+      </nav>
+    </article>
+  </main>
+
+  <!-- Floating Back-to-Top Button -->
+  <button class="fab-top hidden" id="backToTopBtn" aria-label="Back to top" title="Back to top">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="18 15 12 9 6 15"></polyline>
+    </svg>
+  </button>
+
+  <!-- Backdrop Overlay -->
+  <div class="drawer-backdrop hidden" id="drawerBackdrop"></div>
+
+  <!-- Table of Contents Drawer -->
+  <aside class="drawer toc-drawer" id="tocDrawer" aria-label="Table of Contents" aria-hidden="true">
+    <div class="drawer-header">
+      <div>
+        <h3>Paper Sections</h3>
+        <p class="drawer-subtitle" id="tocSummaryText">Jump directly to any section</p>
+      </div>
+      <button class="icon-btn" id="closeTocBtn" aria-label="Close Table of Contents">&times;</button>
+    </div>
+    <div class="toc-filter-wrap">
+      <input type="text" id="tocFilterInput" placeholder="Filter sections..." autocomplete="off" />
+    </div>
+    <div class="toc-list" id="tocList"></div>
+  </aside>
+
+  <!-- Reader & Repository Settings Drawer -->
+  <aside class="drawer settings-drawer" id="settingsDrawer" aria-label="Settings" aria-hidden="true">
+    <div class="drawer-header">
+      <div>
+        <h3>Reader &amp; Sync Settings</h3>
+        <p class="drawer-subtitle">Formatting, display &amp; GitHub source</p>
+      </div>
+      <button class="icon-btn" id="closeSettingsBtn" aria-label="Close Settings">&times;</button>
+    </div>
+
+    <div class="settings-body">
+      <!-- Document Formatting Mode -->
+      <div class="setting-group">
+        <label class="setting-label">Document Formatting Mode</label>
+        <div class="segmented-grid cols-3" id="settingsFormatSelector">
+          <button type="button" class="seg-btn active" data-format-val="auto">Auto</button>
+          <button type="button" class="seg-btn" data-format-val="mobile">Mobile</button>
+          <button type="button" class="seg-btn" data-format-val="word">Word Format</button>
+        </div>
+        <p class="setting-help"><strong>Auto</strong> retains original Word formatting (fonts, margins, spacing &amp; page layout) on tablet and desktop screens (&ge;768px), while using reflowable sections on phones.</p>
+      </div>
+
+      <hr class="settings-divider" />
+
+      <!-- Theme Selector -->
+      <div class="setting-group">
+        <label class="setting-label">App Color Theme</label>
+        <div class="segmented-grid cols-3" id="themeSelector">
+          <button type="button" class="seg-btn active" data-theme-val="light">
+            <span class="swatch light"></span> Light
+          </button>
+          <button type="button" class="seg-btn" data-theme-val="sepia">
+            <span class="swatch sepia"></span> Sepia
+          </button>
+          <button type="button" class="seg-btn" data-theme-val="dark">
+            <span class="swatch dark"></span> Dark
+          </button>
+        </div>
+      </div>
+
+      <!-- Font Family (Mobile Reader) -->
+      <div class="setting-group">
+        <label class="setting-label">Mobile View Typeface</label>
+        <div class="segmented-grid cols-2" id="fontSelector">
+          <button type="button" class="seg-btn active" data-font-val="serif" style="font-family: 'Lora', Georgia, serif;">
+            Academic Serif
+          </button>
+          <button type="button" class="seg-btn" data-font-val="sans" style="font-family: 'Inter', sans-serif;">
+            Clean Sans
+          </button>
+        </div>
+      </div>
+
+      <!-- Font Size (Mobile Reader) -->
+      <div class="setting-group">
+        <label class="setting-label">Mobile View Text Size</label>
+        <div class="segmented-grid cols-4" id="sizeSelector">
+          <button type="button" class="seg-btn" data-size-val="sm">S</button>
+          <button type="button" class="seg-btn active" data-size-val="md">M</button>
+          <button type="button" class="seg-btn" data-size-val="lg">L</button>
+          <button type="button" class="seg-btn" data-size-val="xl">XL</button>
+        </div>
+      </div>
+
+      <!-- Line Spacing (Mobile Reader) -->
+      <div class="setting-group">
+        <label class="setting-label">Mobile View Line Spacing</label>
+        <div class="segmented-grid cols-3" id="leadingSelector">
+          <button type="button" class="seg-btn" data-leading-val="compact">Compact</button>
+          <button type="button" class="seg-btn active" data-leading-val="comfortable">Normal</button>
+          <button type="button" class="seg-btn" data-leading-val="relaxed">Relaxed</button>
+        </div>
+      </div>
+
+      <hr class="settings-divider" />
+
+      <!-- GitHub Repository Config -->
+      <div class="setting-group">
+        <label class="setting-label">GitHub Repository Source</label>
+        <div class="form-row">
+          <label for="repoOwnerInput">Owner</label>
+          <input type="text" id="repoOwnerInput" value="Ironash01" />
+        </div>
+        <div class="form-row">
+          <label for="repoNameInput">Repository</label>
+          <input type="text" id="repoNameInput" value="research_wound2romance" />
+        </div>
+        <div class="form-row-split">
+          <div class="form-row">
+            <label for="repoBranchInput">Branch</label>
+            <input type="text" id="repoBranchInput" value="main" />
+          </div>
+          <div class="form-row">
+            <label for="repoPathInput">File Path</label>
+            <input type="text" id="repoPathInput" value="docs/main.docx" />
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="githubTokenInput">GitHub Token <span class="opt-hint">(Optional — for private repo)</span></label>
+          <input type="password" id="githubTokenInput" placeholder="ghp_xxxxxxxxxxxx" autocomplete="off" />
+        </div>
+        <div class="repo-btn-row">
+          <button type="button" class="btn-primary full" id="saveRepoConfigBtn">Save &amp; Sync Now</button>
+          <button type="button" class="btn-ghost" id="resetRepoConfigBtn" title="Reset to default">Reset</button>
+        </div>
+      </div>
+
+      <hr class="settings-divider" />
+
+      <!-- Local .docx Preview -->
+      <div class="setting-group">
+        <label class="setting-label">Local Draft Preview</label>
+        <p class="setting-help">Test a local <code>.docx</code> file on your device before pushing to GitHub.</p>
+        <label class="file-upload-label full">
+          <input type="file" id="settingsFileInput" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+          <span>Upload Local .docx File</span>
+        </label>
+      </div>
+
+      <!-- Commit Details Box -->
+      <div class="commit-info-box" id="commitInfoBox">
+        <div class="commit-info-title">Latest Sync Metadata</div>
+        <div id="commitInfoDetails">Waiting for initial sync...</div>
+      </div>
+    </div>
+  </aside>
+
+  <script src="./app.js"></script>
+</body>
+</html>
