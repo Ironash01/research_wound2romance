@@ -89,6 +89,32 @@ html[data-leading="compact"] { --reader-leading: 1.55; }
 html[data-leading="comfortable"] { --reader-leading: 1.75; }
 html[data-leading="relaxed"] { --reader-leading: 1.98; }
 
+/* Metric-compatible fallback for Times New Roman so Word line breaks & indents match across devices */
+@font-face {
+  font-family: "Times New Roman";
+  src: local("Times New Roman"), local("Tinos"), local("Liberation Serif");
+  font-weight: 400;
+  font-style: normal;
+}
+@font-face {
+  font-family: "Times New Roman";
+  src: local("Times New Roman Bold"), local("Tinos Bold"), local("Liberation Serif Bold");
+  font-weight: 700;
+  font-style: normal;
+}
+@font-face {
+  font-family: "Times New Roman";
+  src: local("Times New Roman Italic"), local("Tinos Italic"), local("Liberation Serif Italic");
+  font-weight: 400;
+  font-style: italic;
+}
+@font-face {
+  font-family: "Times New Roman";
+  src: local("Times New Roman Bold Italic"), local("Tinos Bold Italic"), local("Liberation Serif Bold Italic");
+  font-weight: 700;
+  font-style: italic;
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
 }
@@ -656,22 +682,27 @@ html[data-theme="dark"] .btn-primary {
   margin: 0 auto;
 }
 
-/* Override docx-preview wrapper background so it blends cleanly with our paper tray */
+/* Override docx-preview wrapper so every Word page has uniform separation and crisp layout */
 .word-render-host .docx-wrapper {
   background: transparent !important;
-  padding: 0 !important;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 1.25rem;
+  padding: 0.25rem 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  gap: 1.5rem !important;
 }
 
 .word-render-host .docx-wrapper > section.docx {
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.14) !important;
-  margin-bottom: 0 !important;
+  margin: 0 !important;
   background-color: #ffffff;
   color: #000000;
   scroll-margin-top: 120px;
+  overflow: visible;
+}
+
+.word-render-host .docx-wrapper > section.docx p {
+  overflow-wrap: break-word;
 }
 
 /* Ensure scroll margin on headings inside Word pages when jumping via TOC/Pills */
@@ -799,7 +830,25 @@ html[data-theme="dark"] .btn-primary {
   margin: 1.1rem auto;
 }
 
-/* APA 7th Hanging Indent for References Section */
+/* Consistent Indentation Classes for Reflowable Mobile View */
+.section-body p.w2r-indent-first {
+  text-indent: 1.75rem;
+}
+
+.section-body p.w2r-indent-left-1 {
+  padding-left: 1.75rem;
+}
+
+.section-body p.w2r-indent-left-2 {
+  padding-left: 3.25rem;
+}
+
+.section-body p.w2r-indent-left-first {
+  padding-left: 1.75rem;
+  text-indent: 1.75rem;
+}
+
+.section-body p.w2r-indent-hanging,
 .section-body.is-references p {
   padding-left: 1.75rem;
   text-indent: -1.75rem;

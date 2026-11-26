@@ -486,6 +486,60 @@
     state.currentArrayBuffer = arrayBuffer;
     state.wordRenderedForBuffer = false;
 
+    const preservedStyles = new Set([
+      "Title",
+      "Subtitle",
+      "Heading 1",
+      "Heading 2",
+      "Heading 3",
+      "Heading 4"
+    ]);
+
+    const transformParagraphIndent = window.mammoth.transforms
+      ? window.mammoth.transforms.paragraph((paragraph) => {
+          if (paragraph.styleName && preservedStyles.has(paragraph.styleName)) {
+            return paragraph;
+          }
+
+          const indent = paragraph.indent || {};
+          const hanging = parseInt(indent.hanging || "0", 10) || 0;
+          const firstLine = parseInt(indent.firstLine || "0", 10) || 0;
+          const start = parseInt(indent.start || indent.left || "0", 10) || 0;
+
+          // Check if paragraph starts with a literal tab character
+          let startsWithTab = false;
+          if (Array.isArray(paragraph.children) && paragraph.children.length > 0) {
+            const firstRun = paragraph.children[0];
+            if (firstRun && Array.isArray(firstRun.children) && firstRun.children.length > 0) {
+              const firstLeaf = firstRun.children[0];
+              if (firstLeaf && firstLeaf.type === "tab") {
+                startsWithTab = true;
+              } else if (firstLeaf && typeof firstLeaf.value === "string" && /^	+/.test(firstLeaf.value)) {
+                startsWithTab = true;
+                firstLeaf.value = firstLeaf.value.replace(/^	+/, "");
+              }
+            }
+          }
+
+          let mappedStyle = paragraph.styleName;
+          if (hanging >= 240) {
+            mappedStyle = "W2RHanging";
+          } else if ((firstLine >= 240 || startsWithTab) && start >= 360) {
+            mappedStyle = "W2RLeftFirst";
+          } else if (firstLine >= 240 || startsWithTab) {
+            mappedStyle = "W2RFirstLine";
+          } else if (start >= 720) {
+            mappedStyle = "W2RLeft2";
+          } else if (start >= 360) {
+            mappedStyle = "W2RLeft1";
+          }
+
+          return mappedStyle !== paragraph.styleName
+            ? { ...paragraph, styleName: mappedStyle }
+            : paragraph;
+        })
+      : undefined;
+
     const options = {
       styleMap: [
         "p[style-name='Title'] => h1.doc-title:fresh",
@@ -493,8 +547,14 @@
         "p[style-name='Heading 1'] => h1:fresh",
         "p[style-name='Heading 2'] => h2:fresh",
         "p[style-name='Heading 3'] => h3:fresh",
-        "p[style-name='Heading 4'] => h4:fresh"
-      ]
+        "p[style-name='Heading 4'] => h4:fresh",
+        "p[style-name='W2RFirstLine'] => p.w2r-indent-first:fresh",
+        "p[style-name='W2RHanging'] => p.w2r-indent-hanging:fresh",
+        "p[style-name='W2RLeft1'] => p.w2r-indent-left-1:fresh",
+        "p[style-name='W2RLeft2'] => p.w2r-indent-left-2:fresh",
+        "p[style-name='W2RLeftFirst'] => p.w2r-indent-left-first:fresh"
+      ],
+      ...(transformParagraphIndent ? { transformDocument: transformParagraphIndent } : {})
     };
 
     const result = await window.mammoth.convertToHtml({ arrayBuffer: arrayBuffer.slice(0) }, options);
@@ -542,8 +602,8 @@
           ignoreHeight: false,
           ignoreFonts: false,
           breakPages: true,
-          ignoreLastRenderedPageBreak: false,
-          experimental: false,
+          ignoreLastRenderedPageBreak: true,
+          experimental: true,
           trimXmlDeclaration: true,
           useBase64URL: true,
           renderHeaders: true,
@@ -553,6 +613,7 @@
         }
       );
 
+      cleanupWordPagesAndIndents();
       state.wordRenderedForBuffer = true;
       tagWordSectionAnchors();
       applyWordCanvasZoom();
@@ -561,6 +622,75 @@
       console.error("Word format render error:", err);
       el.wordRenderHost.innerHTML = `<div style="padding:2rem;text-align:center;color:#ef4444;">Unable to render Word layout: ${escapeHtml(err.message)}</div>`;
     }
+  }
+
+  function cleanupWordPagesAndIndents() {
+    // 1. Remove accidental completely blank pages caused by duplicate page breaks
+    const pages = Array.from(el.wordRenderHost.querySelectorAll("section.docx"));
+    if (pages.length > 1) {
+      pages.forEach((page) => {
+        const contentRoot = page.querySelector("article") || page;
+        const text = (contentRoot.textContent || "").replace(/[\s\u00A0\u200B]+/g, "");
+        const hasVisual = contentRoot.querySelector("img, table, svg, canvas, hr");
+        if (!text && !hasVisual) {
+          page.remove();
+        }
+      });
+    }
+
+    // 2. Normalize inconsistent paragraph indentation inside rendered Word pages
+    const paragraphs = el.wordRenderHost.querySelectorAll("section.docx article p");
+    paragraphs.forEach((p) => {
+      const align = (p.style.textAlign || "").toLowerCase();
+      if (align === "center" || align === "right") return;
+
+      const textIndentPx = parseFloat(p.style.textIndent || "0") || 0;
+      const firstChild = p.firstElementChild;
+
+      // Case A: Paragraph already has positive first-line indent, strip extra leading spaces/tab-spacers that double-indent it
+      if (textIndentPx > 4) {
+        if (
+          firstChild &&
+          firstChild.tagName === "SPAN" &&
+          !(firstChild.textContent || "").replace(/[\s\u00A0]+/g, "") &&
+          firstChild.style &&
+          (firstChild.style.width || firstChild.style.marginLeft || firstChild.style.paddingLeft)
+        ) {
+          firstChild.remove();
+        }
+        const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT, null);
+        const firstText = walker.nextNode();
+        if (firstText && firstText.nodeValue) {
+          firstText.nodeValue = firstText.nodeValue.replace(/^[\u00A0 ]+/, "");
+        }
+        return;
+      }
+
+      // Case B: Left/justified body paragraph using a leading tab-spacer or 4+ spaces instead of standard 0.5in text-indent
+      if (textIndentPx === 0) {
+        if (
+          firstChild &&
+          firstChild.tagName === "SPAN" &&
+          !(firstChild.textContent || "").replace(/[\s\u00A0]+/g, "") &&
+          firstChild.style &&
+          firstChild.style.width
+        ) {
+          const tabWidth = parseFloat(firstChild.style.width) || 0;
+          if (tabWidth >= 18 && tabWidth <= 84) {
+            firstChild.remove();
+            p.style.textIndent = "0.5in";
+            return;
+          }
+        }
+
+        const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT, null);
+        const firstText = walker.nextNode();
+        if (firstText && firstText.nodeValue && /^[\u00A0 ]{4,}\S/.test(firstText.nodeValue)) {
+          firstText.nodeValue = firstText.nodeValue.replace(/^[\u00A0 ]+/, "");
+          p.style.textIndent = "0.5in";
+        }
+      }
+    });
   }
 
   function tagWordSectionAnchors() {
