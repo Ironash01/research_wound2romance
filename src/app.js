@@ -30,9 +30,13 @@
     viewMode: "all"
   };
 
+  const NOTES_API_URLS = ["/api/notes", "/.netlify/functions/notes"];
+
   const STORAGE_KEYS = {
     repo: "w2r_repo_config_v1",
-    prefs: "w2r_reader_prefs_v2"
+    prefs: "w2r_reader_prefs_v2",
+    noteAuthor: "w2r_note_author_v1",
+    notesFallback: "w2r_notes_local_fallback_v1"
   };
 
   const state = {
@@ -45,7 +49,13 @@
     searchMatches: [],
     currentMatchIdx: -1,
     observer: null,
-    isLocalFile: false
+    isLocalFile: false,
+    notes: [],
+    notesStorageMode: "connecting", // "connecting" | "netlify" | "local"
+    notesScopeFilter: "all",        // "all" | "current"
+    notesSearchQuery: "",
+    editingNoteId: null,
+    confirmDeleteNoteId: null
   };
 
   // DOM References
@@ -117,7 +127,25 @@
     saveRepoConfigBtn: document.getElementById("saveRepoConfigBtn"),
     resetRepoConfigBtn: document.getElementById("resetRepoConfigBtn"),
     settingsFileInput: document.getElementById("settingsFileInput"),
-    commitInfoDetails: document.getElementById("commitInfoDetails")
+    commitInfoDetails: document.getElementById("commitInfoDetails"),
+    openNotesBtn: document.getElementById("openNotesBtn"),
+    notesCountBadge: document.getElementById("notesCountBadge"),
+    notesDrawer: document.getElementById("notesDrawer"),
+    closeNotesBtn: document.getElementById("closeNotesBtn"),
+    refreshNotesBtn: document.getElementById("refreshNotesBtn"),
+    refreshNotesIcon: document.getElementById("refreshNotesIcon"),
+    notesDbStatusDot: document.getElementById("notesDbStatusDot"),
+    notesDbStatusText: document.getElementById("notesDbStatusText"),
+    noteAuthorInput: document.getElementById("noteAuthorInput"),
+    noteForm: document.getElementById("noteForm"),
+    noteSectionSelect: document.getElementById("noteSectionSelect"),
+    noteTitleInput: document.getElementById("noteTitleInput"),
+    noteContentInput: document.getElementById("noteContentInput"),
+    noteComposerStatus: document.getElementById("noteComposerStatus"),
+    submitNoteBtn: document.getElementById("submitNoteBtn"),
+    notesSearchInput: document.getElementById("notesSearchInput"),
+    notesScopeSwitch: document.getElementById("notesScopeSwitch"),
+    notesList: document.getElementById("notesList")
   };
 
   function loadJson(key, fallback) {
@@ -228,6 +256,13 @@
     el.tocDrawer.setAttribute("aria-hidden", "true");
     el.settingsDrawer.classList.remove("open");
     el.settingsDrawer.setAttribute("aria-hidden", "true");
+    if (el.notesDrawer) {
+      el.notesDrawer.classList.remove("open");
+      el.notesDrawer.setAttribute("aria-hidden", "true");
+    }
+    if (el.openNotesBtn) {
+      el.openNotesBtn.classList.remove("active");
+    }
     el.drawerBackdrop.classList.add("hidden");
     document.body.style.overflow = "";
   }
@@ -803,6 +838,8 @@
     });
 
     renderTocList(el.tocFilterInput.value);
+    populateNoteSectionOptions();
+    renderNotesList();
     renderSectionsBody();
   }
 
@@ -950,6 +987,10 @@
     el.tocList.querySelectorAll(".toc-item").forEach((item, idx) => {
       item.classList.toggle("active", idx === index);
     });
+
+    if (state.notesScopeFilter === "current") {
+      renderNotesList();
+    }
   }
 
   function setupScrollObserver() {
@@ -1141,6 +1182,413 @@
   }
 
   /* ---------------------------------------------------------
+     Collaborative Shared Notes (Netlify Blobs Database)
+     --------------------------------------------------------- */
+  function getCurrentNoteAuthor() {
+    const raw = (el.noteAuthorInput && el.noteAuthorInput.value ? el.noteAuthorInput.value : "").trim();
+    return raw || "Anonymous";
+  }
+
+  function loadSavedNoteAuthor() {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.noteAuthor) || "";
+      if (el.noteAuthorInput) el.noteAuthorInput.value = saved;
+    } catch {
+      // Ignore storage error
+    }
+  }
+
+  function persistNoteAuthor(val) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.noteAuthor, val.trim());
+    } catch {
+      // Ignore storage error
+    }
+  }
+
+  function setNotesDbStatus(mode, label) {
+    state.notesStorageMode = mode;
+    if (el.notesDbStatusDot) {
+      el.notesDbStatusDot.className = "status-dot " + (mode === "netlify" ? "live" : mode === "connecting" ? "syncing" : "error");
+    }
+    if (el.notesDbStatusText) {
+      el.notesDbStatusText.textContent = label;
+    }
+  }
+
+  function updateNotesBadge() {
+    if (!el.notesCountBadge) return;
+    const count = state.notes.length;
+    el.notesCountBadge.textContent = count > 99 ? "99+" : String(count);
+    el.notesCountBadge.classList.toggle("hidden", count === 0);
+  }
+
+  function buildSectionSelectHtml(selectedId = "general") {
+    const options = [
+      `<option value="general"${selectedId === "general" ? " selected" : ""}>General / Whole Paper</option>`
+    ];
+    state.sections.forEach((sec, idx) => {
+      const isSel = sec.id === selectedId ? " selected" : "";
+      options.push(
+        `<option value="${escapeHtml(sec.id)}"${isSel}>${idx + 1}. ${escapeHtml(sec.title)}</option>`
+      );
+    });
+    return options.join("");
+  }
+
+  function populateNoteSectionOptions() {
+    if (!el.noteSectionSelect) return;
+    const prevVal = el.noteSectionSelect.value || "general";
+    el.noteSectionSelect.innerHTML = buildSectionSelectHtml(prevVal);
+  }
+
+  function resolveSectionTitleById(sectionId) {
+    if (!sectionId || sectionId === "general") return "General / Whole Paper";
+    const found = state.sections.find((s) => s.id === sectionId);
+    return found ? `${found.index + 1}. ${found.title}` : "General / Whole Paper";
+  }
+
+  function loadFallbackNotes() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.notesFallback);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveFallbackNotes(notes) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.notesFallback, JSON.stringify(notes));
+    } catch {
+      // Ignore storage error
+    }
+  }
+
+  async function requestNotesApi(method, payload = null, queryStr = "") {
+    let lastError = null;
+    for (const baseUrl of NOTES_API_URLS) {
+      try {
+        const url = queryStr ? `${baseUrl}${queryStr}` : baseUrl;
+        const init = {
+          method,
+          cache: "no-store",
+          headers: { Accept: "application/json" }
+        };
+        if (payload !== null) {
+          init.headers["Content-Type"] = "application/json";
+          init.body = JSON.stringify(payload);
+        }
+        const res = await fetch(url, init);
+        const contentType = (res.headers.get("content-type") || "").toLowerCase();
+        if (!contentType.includes("application/json")) {
+          lastError = new Error(`Endpoint ${baseUrl} did not return JSON (HTTP ${res.status}).`);
+          continue;
+        }
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || `Notes API error (${res.status})`);
+        }
+        return data;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError || new Error("Unable to reach Netlify Notes database.");
+  }
+
+  async function fetchSharedNotes() {
+    if (el.refreshNotesIcon) el.refreshNotesIcon.classList.add("spin");
+    if (state.notesStorageMode === "connecting") {
+      setNotesDbStatus("connecting", "Connecting...");
+    }
+
+    try {
+      const data = await requestNotesApi("GET");
+      state.notes = Array.isArray(data.notes) ? data.notes : [];
+      setNotesDbStatus("netlify", "Netlify DB • Live");
+    } catch {
+      // Graceful fallback when running locally without Netlify Functions
+      state.notes = loadFallbackNotes();
+      setNotesDbStatus("local", "Local Preview Mode");
+    } finally {
+      if (el.refreshNotesIcon) el.refreshNotesIcon.classList.remove("spin");
+      updateNotesBadge();
+      renderNotesList();
+    }
+  }
+
+  async function createSharedNote({ title, content, sectionId, sectionTitle, author }) {
+    if (state.notesStorageMode !== "local") {
+      try {
+        const data = await requestNotesApi("POST", {
+          title,
+          content,
+          sectionId,
+          sectionTitle,
+          author
+        });
+        state.notes = Array.isArray(data.notes) ? data.notes : state.notes;
+        setNotesDbStatus("netlify", "Netlify DB • Live");
+        updateNotesBadge();
+        renderNotesList();
+        return;
+      } catch (err) {
+        if (state.notesStorageMode === "netlify") {
+          throw err;
+        }
+        setNotesDbStatus("local", "Local Preview Mode");
+      }
+    }
+
+    const newNote = {
+      id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      title,
+      content,
+      sectionId,
+      sectionTitle,
+      author,
+      createdAt: new Date().toISOString(),
+      updatedAt: null,
+      updatedBy: null
+    };
+    state.notes = [newNote, ...state.notes];
+    saveFallbackNotes(state.notes);
+    updateNotesBadge();
+    renderNotesList();
+  }
+
+  async function updateSharedNote({ id, title, content, sectionId, sectionTitle, editor }) {
+    if (state.notesStorageMode !== "local") {
+      try {
+        const data = await requestNotesApi("PUT", {
+          id,
+          title,
+          content,
+          sectionId,
+          sectionTitle,
+          editor
+        });
+        state.notes = Array.isArray(data.notes) ? data.notes : state.notes;
+        setNotesDbStatus("netlify", "Netlify DB • Live");
+        updateNotesBadge();
+        renderNotesList();
+        return;
+      } catch (err) {
+        if (state.notesStorageMode === "netlify") {
+          throw err;
+        }
+        setNotesDbStatus("local", "Local Preview Mode");
+      }
+    }
+
+    state.notes = state.notes.map((n) =>
+      n.id === id
+        ? {
+            ...n,
+            title,
+            content,
+            sectionId,
+            sectionTitle,
+            updatedAt: new Date().toISOString(),
+            updatedBy: editor
+          }
+        : n
+    );
+    saveFallbackNotes(state.notes);
+    updateNotesBadge();
+    renderNotesList();
+  }
+
+  async function deleteSharedNote(id) {
+    if (state.notesStorageMode !== "local") {
+      try {
+        const data = await requestNotesApi("DELETE", { id }, `?id=${encodeURIComponent(id)}`);
+        state.notes = Array.isArray(data.notes) ? data.notes : state.notes.filter((n) => n.id !== id);
+        setNotesDbStatus("netlify", "Netlify DB • Live");
+        updateNotesBadge();
+        renderNotesList();
+        return;
+      } catch (err) {
+        if (state.notesStorageMode === "netlify") {
+          throw err;
+        }
+        setNotesDbStatus("local", "Local Preview Mode");
+      }
+    }
+
+    state.notes = state.notes.filter((n) => n.id !== id);
+    saveFallbackNotes(state.notes);
+    updateNotesBadge();
+    renderNotesList();
+  }
+
+  function renderNotesList() {
+    if (!el.notesList) return;
+
+    const query = state.notesSearchQuery.trim().toLowerCase();
+    const activeSec = state.sections[state.activeSectionIndex];
+
+    const filtered = state.notes.filter((note) => {
+      if (state.notesScopeFilter === "current" && activeSec) {
+        if (note.sectionId !== activeSec.id) return false;
+      }
+      if (!query) return true;
+      const haystack = [note.title, note.content, note.author, note.updatedBy, note.sectionTitle]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(query);
+    });
+
+    if (filtered.length === 0) {
+      const msg =
+        state.notes.length === 0
+          ? "No notes yet. Add the first note above to share feedback or revision reminders with everyone."
+          : "No notes match the current filter.";
+      el.notesList.innerHTML = `<div class="notes-empty-state">${escapeHtml(msg)}</div>`;
+      return;
+    }
+
+    el.notesList.innerHTML = "";
+
+    filtered.forEach((note) => {
+      const card = document.createElement("article");
+      card.className = "note-card";
+      card.dataset.noteId = note.id;
+
+      // Inline Edit Mode
+      if (state.editingNoteId === note.id) {
+        card.innerHTML = `
+          <form class="note-edit-form" data-edit-id="${escapeHtml(note.id)}">
+            <select class="edit-section-select" aria-label="Section tag">
+              ${buildSectionSelectHtml(note.sectionId || "general")}
+            </select>
+            <input type="text" class="edit-title-input" maxlength="160" placeholder="Note title (optional)..." value="${escapeHtml(note.title || "")}" />
+            <textarea class="edit-content-input" rows="4" maxlength="8000" required>${escapeHtml(note.content || "")}</textarea>
+            <div class="note-edit-actions">
+              <button type="button" class="btn-ghost cancel-edit-btn">Cancel</button>
+              <button type="submit" class="btn-primary save-edit-btn">Save Changes</button>
+            </div>
+          </form>
+        `;
+
+        const editForm = card.querySelector(".note-edit-form");
+        const cancelBtn = card.querySelector(".cancel-edit-btn");
+        const saveBtn = card.querySelector(".save-edit-btn");
+
+        cancelBtn.addEventListener("click", () => {
+          state.editingNoteId = null;
+          renderNotesList();
+        });
+
+        editForm.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const newSectionId = editForm.querySelector(".edit-section-select").value || "general";
+          const newSectionTitle = resolveSectionTitleById(newSectionId);
+          const newTitle = editForm.querySelector(".edit-title-input").value.trim();
+          const newContent = editForm.querySelector(".edit-content-input").value.trim();
+          if (!newContent) return;
+
+          saveBtn.disabled = true;
+          saveBtn.textContent = "Saving...";
+          try {
+            await updateSharedNote({
+              id: note.id,
+              title: newTitle,
+              content: newContent,
+              sectionId: newSectionId,
+              sectionTitle: newSectionTitle,
+              editor: getCurrentNoteAuthor()
+            });
+            state.editingNoteId = null;
+            renderNotesList();
+          } catch (err) {
+            alert("Could not save note edits: " + err.message);
+            saveBtn.disabled = false;
+            saveBtn.textContent = "Save Changes";
+          }
+        });
+
+        el.notesList.appendChild(card);
+        return;
+      }
+
+      // Standard Read View
+      const isGeneral = !note.sectionId || note.sectionId === "general";
+      const createdRel = formatRelativeTime(note.createdAt) || "just now";
+      const updatedRel = note.updatedAt ? formatRelativeTime(note.updatedAt) || "just now" : "";
+      const isConfirmingDelete = state.confirmDeleteNoteId === note.id;
+
+      card.innerHTML = `
+        <div class="note-card-top">
+          <button type="button" class="note-section-tag ${isGeneral ? "is-general" : ""}" data-jump-section="${escapeHtml(note.sectionId || "general")}" title="${isGeneral ? "General note" : "Jump to section in paper"}">
+            ${escapeHtml(note.sectionTitle || "General / Whole Paper")}
+          </button>
+          <div class="note-card-actions">
+            <button type="button" class="note-action-btn edit-note-btn">Edit</button>
+            <button type="button" class="note-action-btn danger delete-note-btn ${isConfirmingDelete ? "confirming" : ""}">
+              ${isConfirmingDelete ? "Confirm?" : "Delete"}
+            </button>
+          </div>
+        </div>
+        ${note.title ? `<h4 class="note-card-title">${escapeHtml(note.title)}</h4>` : ""}
+        <p class="note-card-content">${escapeHtml(note.content || "")}</p>
+        <div class="note-card-meta">
+          <span class="note-card-author">${escapeHtml(note.author || "Anonymous")}</span>
+          <span>• ${escapeHtml(createdRel)}</span>
+          ${
+            note.updatedAt
+              ? `<span class="note-edited-tag">• edited by ${escapeHtml(note.updatedBy || "Anonymous")} (${escapeHtml(updatedRel)})</span>`
+              : ""
+          }
+        </div>
+      `;
+
+      // Jump to tagged section in the paper
+      const tagBtn = card.querySelector(".note-section-tag");
+      if (!isGeneral && tagBtn) {
+        tagBtn.addEventListener("click", () => {
+          const targetIdx = state.sections.findIndex((s) => s.id === note.sectionId);
+          if (targetIdx !== -1) {
+            closeAllDrawers();
+            navigateToSection(targetIdx);
+          }
+        });
+      }
+
+      // Edit Note button
+      card.querySelector(".edit-note-btn").addEventListener("click", () => {
+        state.confirmDeleteNoteId = null;
+        state.editingNoteId = note.id;
+        renderNotesList();
+      });
+
+      // Delete Note button (two-step confirm)
+      card.querySelector(".delete-note-btn").addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        if (state.confirmDeleteNoteId !== note.id) {
+          state.confirmDeleteNoteId = note.id;
+          renderNotesList();
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = "Deleting...";
+        try {
+          state.confirmDeleteNoteId = null;
+          await deleteSharedNote(note.id);
+        } catch (err) {
+          alert("Could not delete note: " + err.message);
+          renderNotesList();
+        }
+      });
+
+      el.notesList.appendChild(card);
+    });
+  }
+
+  /* ---------------------------------------------------------
      Event Bindings
      --------------------------------------------------------- */
   function bindEvents() {
@@ -1155,6 +1603,75 @@
     el.errorOpenSettingsBtn.addEventListener("click", () => openDrawer(el.settingsDrawer));
     el.closeSettingsBtn.addEventListener("click", closeAllDrawers);
     el.drawerBackdrop.addEventListener("click", closeAllDrawers);
+
+    // Shared Notes Drawer & CRUD Controls
+    if (el.openNotesBtn) {
+      el.openNotesBtn.addEventListener("click", () => {
+        openDrawer(el.notesDrawer);
+        el.openNotesBtn.classList.add("active");
+        fetchSharedNotes();
+      });
+    }
+    if (el.closeNotesBtn) {
+      el.closeNotesBtn.addEventListener("click", closeAllDrawers);
+    }
+    if (el.refreshNotesBtn) {
+      el.refreshNotesBtn.addEventListener("click", () => fetchSharedNotes());
+    }
+    if (el.noteAuthorInput) {
+      el.noteAuthorInput.addEventListener("input", (e) => persistNoteAuthor(e.target.value));
+    }
+    if (el.noteForm) {
+      el.noteForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const content = el.noteContentInput.value.trim();
+        if (!content) return;
+
+        const sectionId = el.noteSectionSelect.value || "general";
+        const sectionTitle = resolveSectionTitleById(sectionId);
+        const title = el.noteTitleInput.value.trim();
+        const author = getCurrentNoteAuthor();
+
+        el.submitNoteBtn.disabled = true;
+        el.submitNoteBtn.textContent = "Posting...";
+        el.noteComposerStatus.textContent = "Saving to Netlify DB...";
+
+        try {
+          await createSharedNote({ title, content, sectionId, sectionTitle, author });
+          el.noteTitleInput.value = "";
+          el.noteContentInput.value = "";
+          el.noteComposerStatus.textContent = "Saved!";
+          setTimeout(() => {
+            if (el.noteComposerStatus) {
+              el.noteComposerStatus.textContent = "Shared with all readers";
+            }
+          }, 2000);
+        } catch (err) {
+          el.noteComposerStatus.textContent = "Failed to save note";
+          alert("Could not post note: " + err.message);
+        } finally {
+          el.submitNoteBtn.disabled = false;
+          el.submitNoteBtn.textContent = "Post Note";
+        }
+      });
+    }
+    if (el.notesSearchInput) {
+      el.notesSearchInput.addEventListener("input", (e) => {
+        state.notesSearchQuery = e.target.value;
+        renderNotesList();
+      });
+    }
+    if (el.notesScopeSwitch) {
+      el.notesScopeSwitch.addEventListener("click", (e) => {
+        const btn = e.target.closest(".mode-btn");
+        if (!btn) return;
+        state.notesScopeFilter = btn.dataset.scope || "all";
+        el.notesScopeSwitch.querySelectorAll(".mode-btn").forEach((b) => {
+          b.classList.toggle("active", b.dataset.scope === state.notesScopeFilter);
+        });
+        renderNotesList();
+      });
+    }
 
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
@@ -1328,6 +1845,8 @@
   // Boot
   applyPreferences();
   populateRepoInputs();
+  loadSavedNoteAuthor();
   bindEvents();
   syncFromGitHub();
+  fetchSharedNotes();
 })();
