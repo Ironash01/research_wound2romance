@@ -1,1852 +1,2112 @@
+const REMOTE_DOCX_URL =
+  "https://raw.githubusercontent.com/Ironash01/research_wound2romance/main/docs/main.docx";
+const LOCAL_DOCX_CANDIDATES = ["./docs/main.docx", "./main.docx"];
+const NOTES_API = "/.netlify/functions/notes";
+const MOBILE_BREAKPOINT = 768;
+
+const IS_LOCAL_DEV =
+  window.location.protocol === "file:" ||
+  window.location.hostname === "localhost" ||
+  window.location.hostname === "127.0.0.1" ||
+  window.location.hostname === "[::1]";
+
+const THEMES = ["light", "sepia", "dark"];
+
+let rawDocxBuffer = null;
+let parsedDocxCache = null;
+let sections = [];
+let currentSectionIndex = 0;
+
+// "auto" | "reflow" | "word"
+let selectedMode = localStorage.getItem("reader_view_mode") || "auto";
+let activeRenderMode = "reflow";
+let wordRendered = false;
+let wordZoomMode = "fit";
+let wordManualScale = 1;
+let wordCurrentScale = 1;
+let readerFontScale = parseFloat(localStorage.getItem("reader_font_scale") || "1");
+
+// Search state
+let searchMatches = [];
+let currentMatchIndex = -1;
+
+// DOM Elements
+const tocToggleBtn = document.getElementById("tocToggleBtn");
+const tocDrawer = document.getElementById("tocDrawer");
+const tocBackdrop = document.getElementById("tocBackdrop");
+const tocCloseBtn = document.getElementById("tocCloseBtn");
+const tocList = document.getElementById("tocList");
+const sectionStrip = document.getElementById("sectionStrip");
+const syncStatus = document.getElementById("syncStatus");
+
+const modeButtons = document.querySelectorAll(".mode-btn");
+const themeToggleBtn = document.getElementById("themeToggleBtn");
+const themeLabel = document.getElementById("themeLabel");
+const reloadBtn = document.getElementById("reloadBtn");
+const localFileInput = document.getElementById("localFileInput");
+const sharedNotesLink = document.getElementById("sharedNotesLink");
+const notesCountBadge = document.getElementById("notesCountBadge");
+
+const searchToggleBtn = document.getElementById("searchToggleBtn");
+const searchBar = document.getElementById("searchBar");
+const searchInput = document.getElementById("searchInput");
+const searchMatchCount = document.getElementById("searchMatchCount");
+const searchPrevBtn = document.getElementById("searchPrevBtn");
+const searchNextBtn = document.getElementById("searchNextBtn");
+const searchCloseBtn = document.getElementById("searchCloseBtn");
+
+const fontDecBtn = document.getElementById("fontDecBtn");
+const fontIncBtn = document.getElementById("fontIncBtn");
+const fontSizeDisplay = document.getElementById("fontSizeDisplay");
+
+const loaderBanner = document.getElementById("loaderBanner");
+const loaderMessage = document.getElementById("loaderMessage");
+
+const reflowReaderView = document.getElementById("reflowReaderView");
+const sectionProgress = document.getElementById("sectionProgress");
+const reflowContent = document.getElementById("reflowContent");
+const prevSectionBtn = document.getElementById("prevSectionBtn");
+const nextSectionBtn = document.getElementById("nextSectionBtn");
+const bottomPrevBtn = document.getElementById("bottomPrevBtn");
+const bottomNextBtn = document.getElementById("bottomNextBtn");
+
+const wordFormatView = document.getElementById("wordFormatView");
+const wordPageInfo = document.getElementById("wordPageInfo");
+const wordViewport = document.getElementById("wordViewport");
+const wordPreviewContainer = document.getElementById("wordPreviewContainer");
+const wordZoomOutBtn = document.getElementById("wordZoomOutBtn");
+const wordZoomInBtn = document.getElementById("wordZoomInBtn");
+const wordZoomFitBtn = document.getElementById("wordZoomFitBtn");
+const wordZoomLabel = document.getElementById("wordZoomLabel");
+
 /* =========================================================
-   Wound2Romance Live Research Reader — Core Logic
-   Fetches docs/main.docx from GitHub on the fly:
-   - Mobile View: Reflowable sectioned reader via Mammoth.js
-     (Splits strictly on Word Heading 1 and Heading 2 styles)
-   - Word Format: Faithful Word layout & styling via docx-preview
-     (Automatically active on tablet & desktop viewports >= 768px)
+   THEME & FONT SCALE INITIALIZATION
    ========================================================= */
+function applyTheme(theme) {
+  const valid = THEMES.includes(theme) ? theme : "light";
+  document.documentElement.setAttribute("data-theme", valid);
+  localStorage.setItem("reader_theme", valid);
+  themeLabel.textContent = valid.charAt(0).toUpperCase() + valid.slice(1);
+}
 
-(() => {
-  "use strict";
+applyTheme(localStorage.getItem("reader_theme") || "light");
 
-  const TABLET_BREAKPOINT_PX = 768;
+themeToggleBtn.addEventListener("click", () => {
+  const current = document.documentElement.getAttribute("data-theme") || "light";
+  const next = THEMES[(THEMES.indexOf(current) + 1) % THEMES.length];
+  applyTheme(next);
+});
 
-  const DEFAULT_REPO = {
-    owner: "Ironash01",
-    repo: "research_wound2romance",
-    branch: "main",
-    path: "docs/main.docx",
-    token: ""
-  };
+function applyFontScale(scale) {
+  readerFontScale = Math.min(1.4, Math.max(0.8, Number(scale.toFixed(2))));
+  document.documentElement.style.setProperty("--reader-scale", readerFontScale);
+  localStorage.setItem("reader_font_scale", String(readerFontScale));
+  fontSizeDisplay.textContent = `${Math.round(readerFontScale * 100)}%`;
+}
 
-  const DEFAULT_PREFS = {
-    formatMode: "auto", // "auto" | "mobile" | "word"
-    wordZoom: "fit",    // "fit" | "1" | "1.15"
-    theme: "light",
-    font: "serif",
-    size: "md",
-    leading: "comfortable",
-    viewMode: "all"
-  };
+applyFontScale(readerFontScale);
+fontDecBtn.addEventListener("click", () => applyFontScale(readerFontScale - 0.1));
+fontIncBtn.addEventListener("click", () => applyFontScale(readerFontScale + 0.1));
 
-  const NOTES_API_URLS = ["/api/notes", "/.netlify/functions/notes"];
+/* =========================================================
+   TOC DRAWER CONTROLS
+   ========================================================= */
+function openTocDrawer() {
+  tocDrawer.classList.add("open");
+  tocBackdrop.classList.remove("hidden");
+}
 
-  const STORAGE_KEYS = {
-    repo: "w2r_repo_config_v1",
-    prefs: "w2r_reader_prefs_v2",
-    noteAuthor: "w2r_note_author_v1",
-    notesFallback: "w2r_notes_local_fallback_v1"
-  };
+function closeTocDrawer() {
+  tocDrawer.classList.remove("open");
+  tocBackdrop.classList.add("hidden");
+}
 
-  const state = {
-    repo: loadJson(STORAGE_KEYS.repo, DEFAULT_REPO),
-    prefs: loadJson(STORAGE_KEYS.prefs, DEFAULT_PREFS),
-    currentArrayBuffer: null,
-    wordRenderedForBuffer: false,
-    sections: [],
-    activeSectionIndex: 0,
-    searchMatches: [],
-    currentMatchIdx: -1,
-    observer: null,
-    isLocalFile: false,
-    notes: [],
-    notesStorageMode: "connecting", // "connecting" | "netlify" | "local"
-    notesScopeFilter: "all",        // "all" | "current"
-    notesSearchQuery: "",
-    editingNoteId: null,
-    confirmDeleteNoteId: null
-  };
+tocToggleBtn.addEventListener("click", openTocDrawer);
+tocCloseBtn.addEventListener("click", closeTocDrawer);
+tocBackdrop.addEventListener("click", closeTocDrawer);
 
-  // DOM References
-  const el = {
-    html: document.documentElement,
-    metaThemeColor: document.getElementById("metaThemeColor"),
-    progressFill: document.getElementById("readingProgressFill"),
-    sourceBadge: document.getElementById("sourceBadge"),
-    statusDot: document.getElementById("statusDot"),
-    statusLabel: document.getElementById("statusLabel"),
-    syncStatusBtn: document.getElementById("syncStatusBtn"),
-    refreshBtn: document.getElementById("refreshBtn"),
-    refreshIcon: document.getElementById("refreshIcon"),
-    toggleSearchBtn: document.getElementById("toggleSearchBtn"),
-    searchBarContainer: document.getElementById("searchBarContainer"),
-    searchInput: document.getElementById("searchInput"),
-    searchCount: document.getElementById("searchCount"),
-    prevMatchBtn: document.getElementById("prevMatchBtn"),
-    nextMatchBtn: document.getElementById("nextMatchBtn"),
-    closeSearchBtn: document.getElementById("closeSearchBtn"),
-    sectionPillsTrack: document.getElementById("sectionPillsTrack"),
-    loadingState: document.getElementById("loadingState"),
-    errorState: document.getElementById("errorState"),
-    errorTitle: document.getElementById("errorTitle"),
-    errorMessage: document.getElementById("errorMessage"),
-    retryFetchBtn: document.getElementById("retryFetchBtn"),
-    errorOpenSettingsBtn: document.getElementById("errorOpenSettingsBtn"),
-    errorFileInput: document.getElementById("errorFileInput"),
-    documentContainer: document.getElementById("documentContainer"),
-    metaSectionCount: document.getElementById("metaSectionCount"),
-    metaWordCount: document.getElementById("metaWordCount"),
-    metaReadTime: document.getElementById("metaReadTime"),
-    formatModeSwitch: document.getElementById("formatModeSwitch"),
-    mobileSubControls: document.getElementById("mobileSubControls"),
-    wordZoomControls: document.getElementById("wordZoomControls"),
-    modeAllBtn: document.getElementById("modeAllBtn"),
-    modeFocusBtn: document.getElementById("modeFocusBtn"),
-    sectionsMount: document.getElementById("sectionsMount"),
-    wordFormatShell: document.getElementById("wordFormatShell"),
-    wordZoomIndicator: document.getElementById("wordZoomIndicator"),
-    wordCanvasViewport: document.getElementById("wordCanvasViewport"),
-    wordRenderHost: document.getElementById("wordRenderHost"),
-    focusNavBar: document.getElementById("focusNavBar"),
-    focusPrevBtn: document.getElementById("focusPrevBtn"),
-    focusNextBtn: document.getElementById("focusNextBtn"),
-    focusPrevLabel: document.getElementById("focusPrevLabel"),
-    focusNextLabel: document.getElementById("focusNextLabel"),
-    backToTopBtn: document.getElementById("backToTopBtn"),
-    drawerBackdrop: document.getElementById("drawerBackdrop"),
-    tocDrawer: document.getElementById("tocDrawer"),
-    openTocBtn: document.getElementById("openTocBtn"),
-    closeTocBtn: document.getElementById("closeTocBtn"),
-    tocSummaryText: document.getElementById("tocSummaryText"),
-    tocFilterInput: document.getElementById("tocFilterInput"),
-    tocList: document.getElementById("tocList"),
-    settingsDrawer: document.getElementById("settingsDrawer"),
-    openSettingsBtn: document.getElementById("openSettingsBtn"),
-    closeSettingsBtn: document.getElementById("closeSettingsBtn"),
-    settingsFormatSelector: document.getElementById("settingsFormatSelector"),
-    themeSelector: document.getElementById("themeSelector"),
-    fontSelector: document.getElementById("fontSelector"),
-    sizeSelector: document.getElementById("sizeSelector"),
-    leadingSelector: document.getElementById("leadingSelector"),
-    repoOwnerInput: document.getElementById("repoOwnerInput"),
-    repoNameInput: document.getElementById("repoNameInput"),
-    repoBranchInput: document.getElementById("repoBranchInput"),
-    repoPathInput: document.getElementById("repoPathInput"),
-    githubTokenInput: document.getElementById("githubTokenInput"),
-    saveRepoConfigBtn: document.getElementById("saveRepoConfigBtn"),
-    resetRepoConfigBtn: document.getElementById("resetRepoConfigBtn"),
-    settingsFileInput: document.getElementById("settingsFileInput"),
-    commitInfoDetails: document.getElementById("commitInfoDetails"),
-    openNotesBtn: document.getElementById("openNotesBtn"),
-    notesCountBadge: document.getElementById("notesCountBadge"),
-    notesDrawer: document.getElementById("notesDrawer"),
-    closeNotesBtn: document.getElementById("closeNotesBtn"),
-    refreshNotesBtn: document.getElementById("refreshNotesBtn"),
-    refreshNotesIcon: document.getElementById("refreshNotesIcon"),
-    notesDbStatusDot: document.getElementById("notesDbStatusDot"),
-    notesDbStatusText: document.getElementById("notesDbStatusText"),
-    noteAuthorInput: document.getElementById("noteAuthorInput"),
-    noteForm: document.getElementById("noteForm"),
-    noteSectionSelect: document.getElementById("noteSectionSelect"),
-    noteTitleInput: document.getElementById("noteTitleInput"),
-    noteContentInput: document.getElementById("noteContentInput"),
-    noteComposerStatus: document.getElementById("noteComposerStatus"),
-    submitNoteBtn: document.getElementById("submitNoteBtn"),
-    notesSearchInput: document.getElementById("notesSearchInput"),
-    notesScopeSwitch: document.getElementById("notesScopeSwitch"),
-    notesList: document.getElementById("notesList")
-  };
+/* =========================================================
+   SHARED NOTES LINK & LIVE BADGE SYNC
+   ========================================================= */
+function updateNotesLinkSection(sectionTitle) {
+  if (!sharedNotesLink) return;
+  if (sectionTitle && sectionTitle !== "Title Page" && sectionTitle !== "Document Start") {
+    sharedNotesLink.href = `notes.html?section=${encodeURIComponent(sectionTitle)}`;
+  } else {
+    sharedNotesLink.href = "notes.html";
+  }
+}
 
-  function loadJson(key, fallback) {
-    try {
-      const raw = localStorage.getItem(key);
-      return raw ? { ...fallback, ...JSON.parse(raw) } : { ...fallback };
-    } catch {
-      return { ...fallback };
+async function syncNotesBadge() {
+  if (IS_LOCAL_DEV) return;
+  try {
+    const res = await fetch(NOTES_API, { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const notes = Array.isArray(data) ? data : Array.isArray(data.notes) ? data.notes : [];
+    notesCountBadge.textContent = notes.length;
+  } catch (err) {
+    console.warn("Notes badge sync skipped:", err);
+  }
+}
+
+/* =========================================================
+   MODE SWITCHING: AUTO / SECTIONS (REFLOW) / WORD PAGES
+   ========================================================= */
+function resolveEffectiveMode() {
+  if (selectedMode === "auto") {
+    return window.innerWidth >= MOBILE_BREAKPOINT ? "word" : "reflow";
+  }
+  return selectedMode;
+}
+
+function syncModeButtons() {
+  modeButtons.forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mode === selectedMode);
+  });
+}
+
+async function setViewMode(mode) {
+  selectedMode = mode;
+  localStorage.setItem("reader_view_mode", mode);
+  syncModeButtons();
+  await applyResolvedViewMode();
+}
+
+modeButtons.forEach((btn) => {
+  btn.addEventListener("click", () => setViewMode(btn.dataset.mode));
+});
+
+async function applyResolvedViewMode() {
+  if (!rawDocxBuffer) return;
+
+  activeRenderMode = resolveEffectiveMode();
+  clearSearchHighlights();
+
+  if (activeRenderMode === "word") {
+    reflowReaderView.classList.add("hidden");
+    wordFormatView.classList.remove("hidden");
+    await ensureWordPagesRendered();
+    fitWordPagesToViewport();
+    if (sections[currentSectionIndex]) {
+      scrollToSectionInWordView(sections[currentSectionIndex].title);
     }
+  } else {
+    wordFormatView.classList.add("hidden");
+    reflowReaderView.classList.remove("hidden");
+    renderReflowSection();
   }
 
-  function saveJson(key, value) {
-    try {
-      localStorage.setItem(key, JSON.stringify(value));
-    } catch {
-      // Ignore storage quota issues
-    }
+  if (searchInput.value.trim()) {
+    performSearch(searchInput.value.trim());
   }
+}
 
-  /* ---------------------------------------------------------
-     Effective Layout Resolution (Auto = Word on Tablet/Desktop)
-     --------------------------------------------------------- */
-  function getEffectiveLayout() {
-    const mode = state.prefs.formatMode || "auto";
-    if (mode === "word" || mode === "mobile") return mode;
-    return window.innerWidth >= TABLET_BREAKPOINT_PX ? "word" : "mobile";
-  }
+let resizeFrame = 0;
+let lastViewportWidth = window.innerWidth;
 
-  /* ---------------------------------------------------------
-     Preferences & UI Controls
-     --------------------------------------------------------- */
-  function applyPreferences() {
-    const { formatMode, wordZoom, theme, font, size, leading, viewMode } = state.prefs;
-    const effectiveLayout = getEffectiveLayout();
+window.addEventListener("resize", () => {
+  // Height-only resizes (mobile URL bar, on-screen keyboard) do not change the
+  // page fit. Avoid re-measuring the whole Word document for those.
+  if (window.innerWidth === lastViewportWidth) return;
+  lastViewportWidth = window.innerWidth;
 
-    el.html.setAttribute("data-theme", theme);
-    el.html.setAttribute("data-font", font);
-    el.html.setAttribute("data-size", size);
-    el.html.setAttribute("data-leading", leading);
-    el.html.setAttribute("data-layout", effectiveLayout);
-
-    const themeColors = { light: "#ffffff", sepia: "#fbf6e9", dark: "#161b22" };
-    if (el.metaThemeColor) {
-      el.metaThemeColor.setAttribute("content", themeColors[theme] || "#ffffff");
-    }
-
-    // Sync Format Mode Buttons (Banner + Settings Drawer)
-    el.formatModeSwitch.querySelectorAll(".mode-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.formatVal === formatMode);
-    });
-    syncSegmentedButtons(el.settingsFormatSelector, "formatVal", formatMode);
-
-    // Sync Word Zoom Buttons
-    el.wordZoomControls.querySelectorAll(".mode-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.zoomVal === String(wordZoom));
-    });
-
-    syncSegmentedButtons(el.themeSelector, "themeVal", theme);
-    syncSegmentedButtons(el.fontSelector, "fontVal", font);
-    syncSegmentedButtons(el.sizeSelector, "sizeVal", size);
-    syncSegmentedButtons(el.leadingSelector, "leadingVal", leading);
-
-    el.modeAllBtn.classList.toggle("active", viewMode === "all");
-    el.modeFocusBtn.classList.toggle("active", viewMode === "focus");
-
-    // Toggle visibility between Mobile View & Word Format containers
-    const isWord = effectiveLayout === "word";
-    el.mobileSubControls.classList.toggle("hidden", isWord);
-    el.wordZoomControls.classList.toggle("hidden", !isWord);
-    el.sectionsMount.classList.toggle("hidden", isWord);
-    el.wordFormatShell.classList.toggle("hidden", !isWord);
-
-    if (isWord) {
-      el.focusNavBar.classList.add("hidden");
-    } else {
-      el.focusNavBar.classList.toggle("hidden", viewMode !== "focus");
-    }
-  }
-
-  function syncSegmentedButtons(container, dataKey, activeVal) {
-    if (!container) return;
-    container.querySelectorAll(".seg-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset[dataKey] === activeVal);
-    });
-  }
-
-  function populateRepoInputs() {
-    el.repoOwnerInput.value = state.repo.owner;
-    el.repoNameInput.value = state.repo.repo;
-    el.repoBranchInput.value = state.repo.branch;
-    el.repoPathInput.value = state.repo.path;
-    el.githubTokenInput.value = state.repo.token || "";
-  }
-
-  /* ---------------------------------------------------------
-     Drawers (TOC & Settings)
-     --------------------------------------------------------- */
-  function openDrawer(drawerEl) {
-    closeAllDrawers();
-    drawerEl.classList.add("open");
-    drawerEl.setAttribute("aria-hidden", "false");
-    el.drawerBackdrop.classList.remove("hidden");
-    document.body.style.overflow = "hidden";
-  }
-
-  function closeAllDrawers() {
-    el.tocDrawer.classList.remove("open");
-    el.tocDrawer.setAttribute("aria-hidden", "true");
-    el.settingsDrawer.classList.remove("open");
-    el.settingsDrawer.setAttribute("aria-hidden", "true");
-    if (el.notesDrawer) {
-      el.notesDrawer.classList.remove("open");
-      el.notesDrawer.setAttribute("aria-hidden", "true");
-    }
-    if (el.openNotesBtn) {
-      el.openNotesBtn.classList.remove("active");
-    }
-    el.drawerBackdrop.classList.add("hidden");
-    document.body.style.overflow = "";
-  }
-
-  /* ---------------------------------------------------------
-     GitHub Fetching & Commit Metadata
-     --------------------------------------------------------- */
-  function setSyncStatus(mode, text) {
-    el.statusDot.className = "status-dot " + mode;
-    el.statusLabel.textContent = text;
-  }
-
-  function formatRelativeTime(isoDateStr) {
-    const date = new Date(isoDateStr);
-    if (Number.isNaN(date.getTime())) return "";
-    const diffSec = Math.floor((Date.now() - date.getTime()) / 1000);
-    if (diffSec < 60) return "just now";
-    const diffMin = Math.floor(diffSec / 60);
-    if (diffMin < 60) return `${diffMin}m ago`;
-    const diffHr = Math.floor(diffMin / 60);
-    if (diffHr < 24) return `${diffHr}h ago`;
-    const diffDay = Math.floor(diffHr / 24);
-    if (diffDay < 30) return `${diffDay}d ago`;
-    return date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-  }
-
-  async function fetchCommitMetadata(owner, repo, branch, path, token) {
-    const apiUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?path=${encodeURIComponent(path)}&sha=${encodeURIComponent(branch)}&per_page=1`;
-    const headers = { Accept: "application/vnd.github+json" };
-    if (token) headers.Authorization = `Bearer ${token}`;
-
-    try {
-      const res = await fetch(apiUrl, { headers, cache: "no-store" });
-      if (!res.ok) return null;
-      const commits = await res.json();
-      if (!Array.isArray(commits) || commits.length === 0) return null;
-
-      const latest = commits[0];
-      const sha = (latest.sha || "").slice(0, 7);
-      const msg = (latest.commit?.message || "").split("\n")[0];
-      const dateStr = latest.commit?.committer?.date || latest.commit?.author?.date || "";
-      const author = latest.commit?.author?.name || latest.author?.login || "Author";
-      return { sha, msg, dateStr, author };
-    } catch {
-      return null;
-    }
-  }
-
-  async function fetchDocxArrayBuffer(owner, repo, branch, path, token) {
-    const cleanPath = path.replace(/^\/+/, "");
-
-    if (token) {
-      const apiUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${cleanPath}?ref=${encodeURIComponent(branch)}`;
-      const res = await fetch(apiUrl, {
-        headers: {
-          Accept: "application/vnd.github.raw",
-          Authorization: `Bearer ${token}`
-        },
-        cache: "no-store"
-      });
-      if (!res.ok) {
-        throw new Error(`GitHub API returned ${res.status} (${res.statusText}). Verify your token, branch, and file path.`);
+  if (resizeFrame) return;
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = 0;
+    if (selectedMode === "auto") {
+      const nextResolved = resolveEffectiveMode();
+      if (nextResolved !== activeRenderMode) {
+        applyResolvedViewMode();
+        return;
       }
-      return await res.arrayBuffer();
     }
-
-    const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(branch)}/${cleanPath}?t=${Date.now()}`;
-    const rawRes = await fetch(rawUrl, { cache: "no-store" });
-    if (rawRes.ok) {
-      return await rawRes.arrayBuffer();
+    if (activeRenderMode === "word") {
+      fitWordPagesToViewport();
     }
+  });
+});
 
-    const apiFallbackUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${cleanPath}?ref=${encodeURIComponent(branch)}`;
-    const apiRes = await fetch(apiFallbackUrl, {
-      headers: { Accept: "application/vnd.github.raw" },
-      cache: "no-store"
-    });
-    if (apiRes.ok) {
-      return await apiRes.arrayBuffer();
-    }
+/* =========================================================
+   FAST O(1) XML HELPERS & SINGLE-PASS DOCX CACHE
+   ========================================================= */
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
-    if (rawRes.status === 404 || apiRes.status === 404) {
-      throw new Error(`File "${cleanPath}" was not found on branch "${branch}" of ${owner}/${repo} (or the repository is private).`);
-    }
-    throw new Error(`Unable to fetch document (HTTP ${rawRes.status}). If this repository is private, add a GitHub token in Settings.`);
-  }
+function getElementsByLocalName(root, localName) {
+  if (!root || !root.getElementsByTagNameNS) return [];
+  return Array.from(root.getElementsByTagNameNS("*", localName));
+}
 
-  async function syncFromGitHub() {
-    const { owner, repo, branch, path, token } = state.repo;
-    state.isLocalFile = false;
-    el.sourceBadge.textContent = "GitHub Live";
+function getFirstByLocalName(root, localName) {
+  if (!root || !root.getElementsByTagNameNS) return null;
+  const list = root.getElementsByTagNameNS("*", localName);
+  return list.length > 0 ? list[0] : null;
+}
 
-    el.refreshIcon.classList.add("spin");
-    setSyncStatus("syncing", `Syncing ${path}...`);
-
-    if (state.sections.length === 0) {
-      el.loadingState.classList.remove("hidden");
-      el.errorState.classList.add("hidden");
-      el.documentContainer.classList.add("hidden");
-    }
-
-    try {
-      const [arrayBuffer, commitMeta] = await Promise.all([
-        fetchDocxArrayBuffer(owner, repo, branch, path, token),
-        fetchCommitMetadata(owner, repo, branch, path, token)
-      ]);
-
-      await processDocxBuffer(arrayBuffer);
-
-      if (commitMeta) {
-        const rel = formatRelativeTime(commitMeta.dateStr);
-        setSyncStatus("live", `${commitMeta.sha} • ${rel || "Latest"}`);
-        el.commitInfoDetails.innerHTML = `
-          <div><strong>Repo:</strong> ${escapeHtml(owner)}/${escapeHtml(repo)} (${escapeHtml(branch)})</div>
-          <div><strong>File:</strong> <code>${escapeHtml(path)}</code></div>
-          <div><strong>Commit:</strong> <code>${escapeHtml(commitMeta.sha)}</code> — ${escapeHtml(commitMeta.msg)}</div>
-          <div><strong>Updated:</strong> ${escapeHtml(new Date(commitMeta.dateStr).toLocaleString())} (${escapeHtml(commitMeta.author)})</div>
-        `;
-      } else {
-        setSyncStatus("live", `Synced ${path}`);
-        el.commitInfoDetails.innerHTML = `
-          <div><strong>Repo:</strong> ${escapeHtml(owner)}/${escapeHtml(repo)} (${escapeHtml(branch)})</div>
-          <div><strong>File:</strong> <code>${escapeHtml(path)}</code></div>
-          <div><strong>Status:</strong> Loaded latest file from GitHub.</div>
-        `;
-      }
-    } catch (err) {
-      console.error("Sync error:", err);
-      setSyncStatus("error", "Sync failed");
-      el.loadingState.classList.add("hidden");
-      el.documentContainer.classList.add("hidden");
-      el.errorState.classList.remove("hidden");
-      el.errorTitle.textContent = "Could Not Load docs/main.docx";
-      el.errorMessage.textContent = err.message || "Network or repository access error.";
-    } finally {
-      el.refreshIcon.classList.remove("spin");
+function getDirectChildrenByLocalName(root, localName) {
+  if (!root || !root.children) return [];
+  const res = [];
+  const kids = root.children;
+  for (let i = 0; i < kids.length; i++) {
+    if (kids[i].localName === localName) {
+      res.push(kids[i]);
     }
   }
+  return res;
+}
 
-  /* ---------------------------------------------------------
-     Dual Pipeline: Strict Word Headings + Faithful Word Format
-     --------------------------------------------------------- */
-  function isWordHeadingNode(node) {
-    if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
-    const tag = node.tagName.toLowerCase();
-
-    // Keep Title-styled paragraphs inside the initial overview block rather than splitting
-    if (node.classList.contains("doc-title")) return false;
-
-    // Strictly split on Microsoft Word Heading 1 and Heading 2 styles only
-    if (tag === "h1" || tag === "h2") {
-      const txt = node.textContent.replace(/\s+/g, " ").trim();
-      return txt.length > 0;
+function getFirstDirectChildByLocalName(root, localName) {
+  if (!root || !root.children) return null;
+  const kids = root.children;
+  for (let i = 0; i < kids.length; i++) {
+    if (kids[i].localName === localName) {
+      return kids[i];
     }
-
-    return false;
   }
+  return null;
+}
 
-  function buildSectionsFromHtml(rawHtml) {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(rawHtml, "text/html");
-    const bodyChildren = Array.from(doc.body.children);
+function getAttr(el, name) {
+  if (!el) return null;
+  if (el.hasAttribute(name)) return el.getAttribute(name);
+  const attrs = el.attributes;
+  for (let i = 0; i < attrs.length; i++) {
+    const attr = attrs[i];
+    if (attr.localName === name || attr.name === name) return attr.value;
+  }
+  return null;
+}
 
-    const sections = [];
-    let currentSection = {
-      id: "section-overview",
-      title: "Title & Overview",
-      nodes: []
+function parseColorVal(val, fallback = null) {
+  if (!val) return fallback;
+  const clean = val.trim().replace(/^#/, "");
+  if (/^[0-9a-fA-F]{6}$/.test(clean) || /^[0-9a-fA-F]{3}$/.test(clean)) {
+    return `#${clean}`;
+  }
+  const lower = clean.toLowerCase();
+  if (lower === "auto" || lower === "none") return fallback;
+  return val;
+}
+
+async function buildMediaDataUrlMap(zip) {
+  const map = new Map();
+  const relsFile = zip.file("word/_rels/document.xml.rels");
+  if (!relsFile) return map;
+
+  try {
+    const relsXml = await relsFile.async("string");
+    const relsDoc = new DOMParser().parseFromString(relsXml, "application/xml");
+    const rels = getElementsByLocalName(relsDoc, "Relationship");
+
+    const mimeByExt = {
+      png: "image/png",
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+      gif: "image/gif",
+      webp: "image/webp",
+      svg: "image/svg+xml",
+      bmp: "image/bmp"
     };
 
-    bodyChildren.forEach((node) => {
-      const text = node.textContent.replace(/\s+/g, " ").trim();
-      const hasMedia = node.querySelector("img, table");
-      if (!text && !hasMedia) return;
+    for (const rel of rels) {
+      const id = getAttr(rel, "Id");
+      const target = getAttr(rel, "Target");
+      if (!id || !target) continue;
+      const cleanPath = target.startsWith("/")
+        ? target.slice(1)
+        : `word/${target.replace(/^\.\.\//, "")}`;
+      const mediaFile = zip.file(cleanPath);
+      if (!mediaFile) continue;
 
-      if (isWordHeadingNode(node)) {
-        if (currentSection.nodes.length > 0) {
-          sections.push(currentSection);
-        }
-        const cleanTitle = text.replace(/\s+/g, " ").trim();
-        const slug =
-          "sec-" +
-          (sections.length + 1) +
-          "-" +
-          cleanTitle
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, "-")
-            .replace(/(^-|-$)/g, "")
-            .slice(0, 40);
+      const ext = cleanPath.split(".").pop().toLowerCase();
+      const mime = mimeByExt[ext];
+      if (!mime) continue;
 
-        currentSection = {
-          id: slug || `sec-${sections.length + 1}`,
-          title: cleanTitle,
-          nodes: []
-        };
-      } else {
-        currentSection.nodes.push(node.cloneNode(true));
+      const b64 = await mediaFile.async("base64");
+      map.set(id, `data:${mime};base64,${b64}`);
+    }
+  } catch (err) {
+    console.warn("Media relationship map warning:", err);
+  }
+  return map;
+}
+
+async function buildTableStyleBorderMap(zip) {
+  const styleMap = new Map();
+  const stylesFile = zip.file("word/styles.xml");
+  if (!stylesFile) return styleMap;
+
+  try {
+    const stylesXml = await stylesFile.async("string");
+    const stylesDoc = new DOMParser().parseFromString(stylesXml, "application/xml");
+    const styles = getElementsByLocalName(stylesDoc, "style");
+
+    for (let i = 0; i < styles.length; i++) {
+      const st = styles[i];
+      if (getAttr(st, "type") !== "table") continue;
+      const styleId = getAttr(st, "styleId");
+      if (!styleId) continue;
+
+      const tblPr = getFirstDirectChildByLocalName(st, "tblPr");
+      const tblBorders = getFirstDirectChildByLocalName(tblPr, "tblBorders");
+      if (!tblBorders) continue;
+
+      const isNone = (b) => !b || getAttr(b, "val") === "none" || getAttr(b, "val") === "nil";
+      const insideV = getFirstDirectChildByLocalName(tblBorders, "insideV");
+      const leftB = getFirstDirectChildByLocalName(tblBorders, "left");
+      const rightB = getFirstDirectChildByLocalName(tblBorders, "right");
+      const topB = getFirstDirectChildByLocalName(tblBorders, "top");
+      const bottomB = getFirstDirectChildByLocalName(tblBorders, "bottom");
+      const insideH = getFirstDirectChildByLocalName(tblBorders, "insideH");
+
+      styleMap.set(styleId, {
+        hasVertical: !isNone(insideV) || !isNone(leftB) || !isNone(rightB),
+        hasHorizontal: !isNone(topB) || !isNone(bottomB) || !isNone(insideH)
+      });
+    }
+  } catch (err) {
+    console.warn("Table style map warning:", err);
+  }
+  return styleMap;
+}
+
+function extractTableMetadataFromXml(xmlDoc, tableStyleMap) {
+  const tables = getElementsByLocalName(xmlDoc, "tbl");
+  return tables.map((tbl) => {
+    const tblGrid = getFirstDirectChildByLocalName(tbl, "tblGrid");
+    const gridCols = getDirectChildrenByLocalName(tblGrid, "gridCol").map((gc) =>
+      parseFloat(getAttr(gc, "w") || "0")
+    );
+    const totalGridW = gridCols.reduce((a, b) => a + b, 0);
+    const colPercents =
+      totalGridW > 0 ? gridCols.map((w) => Number(((w / totalGridW) * 100).toFixed(2))) : [];
+
+    const tblPr = getFirstDirectChildByLocalName(tbl, "tblPr");
+    const tblStyleEl = getFirstDirectChildByLocalName(tblPr, "tblStyle");
+    const tblStyleId = tblStyleEl ? getAttr(tblStyleEl, "val") : null;
+    const inheritedStyle = tblStyleId ? tableStyleMap.get(tblStyleId) : null;
+
+    const tblBorders = getFirstDirectChildByLocalName(tblPr, "tblBorders");
+    const isNone = (b) => b && (getAttr(b, "val") === "none" || getAttr(b, "val") === "nil");
+    const isExplicitlyPresent = (b) =>
+      b && getAttr(b, "val") && getAttr(b, "val") !== "none" && getAttr(b, "val") !== "nil";
+
+    let hasVertical = inheritedStyle ? inheritedStyle.hasVertical : false;
+    let hasHorizontal = inheritedStyle ? inheritedStyle.hasHorizontal : false;
+
+    if (tblBorders) {
+      const insideV = getFirstDirectChildByLocalName(tblBorders, "insideV");
+      const leftB = getFirstDirectChildByLocalName(tblBorders, "left");
+      const rightB = getFirstDirectChildByLocalName(tblBorders, "right");
+      const topB = getFirstDirectChildByLocalName(tblBorders, "top");
+      const bottomB = getFirstDirectChildByLocalName(tblBorders, "bottom");
+      const insideH = getFirstDirectChildByLocalName(tblBorders, "insideH");
+
+      if (isExplicitlyPresent(insideV) || isExplicitlyPresent(leftB) || isExplicitlyPresent(rightB)) {
+        hasVertical = true;
+      } else if (isNone(insideV) && isNone(leftB) && isNone(rightB)) {
+        hasVertical = false;
       }
+
+      if (isExplicitlyPresent(topB) || isExplicitlyPresent(bottomB) || isExplicitlyPresent(insideH)) {
+        hasHorizontal = true;
+      } else if (isNone(topB) && isNone(bottomB) && isNone(insideH)) {
+        hasHorizontal = false;
+      }
+    }
+
+    const rows = getDirectChildrenByLocalName(tbl, "tr").map((tr) => {
+      const cells = getDirectChildrenByLocalName(tr, "tc").map((tc) => {
+        const tcPr = getFirstDirectChildByLocalName(tc, "tcPr");
+        const shd = getFirstDirectChildByLocalName(tcPr, "shd");
+        const fill = shd ? parseColorVal(getAttr(shd, "fill"), null) : null;
+        const vAlignEl = getFirstDirectChildByLocalName(tcPr, "vAlign");
+        const vAlign = getAttr(vAlignEl, "val") || "top";
+
+        const firstP = getFirstDirectChildByLocalName(tc, "p");
+        const pPr = getFirstDirectChildByLocalName(firstP, "pPr");
+        const jc = getFirstDirectChildByLocalName(pPr, "jc");
+        const jcVal = getAttr(jc, "val");
+        const textAlign =
+          jcVal === "center"
+            ? "center"
+            : jcVal === "right"
+            ? "right"
+            : jcVal === "both"
+            ? "justify"
+            : "left";
+
+        return { fill, vAlign, textAlign };
+      });
+      return { cells };
     });
 
-    if (currentSection.nodes.length > 0) {
-      sections.push(currentSection);
+    return {
+      colPercents,
+      isGridTable: hasVertical && hasHorizontal,
+      isBorderless: !hasVertical && !hasHorizontal,
+      isApaTable: !hasVertical && hasHorizontal,
+      rows
+    };
+  });
+}
+
+function renderRichParagraphsFromTxbx(txbxContainer) {
+  if (!txbxContainer) return "";
+  const paragraphs = getDirectChildrenByLocalName(txbxContainer, "p");
+  if (!paragraphs.length) return "";
+
+  const htmlParts = [];
+  let inList = false;
+
+  paragraphs.forEach((p) => {
+    const pPr = getFirstDirectChildByLocalName(p, "pPr");
+    const numPr = getFirstDirectChildByLocalName(pPr, "numPr");
+    const jc = getFirstDirectChildByLocalName(pPr, "jc");
+    const jcVal = getAttr(jc, "val");
+    const align =
+      jcVal === "center"
+        ? "center"
+        : jcVal === "right"
+        ? "right"
+        : jcVal === "both"
+        ? "justify"
+        : "left";
+
+    const runs = getDirectChildrenByLocalName(p, "r");
+    let runHtml = "";
+    runs.forEach((r) => {
+      const rPr = getFirstDirectChildByLocalName(r, "rPr");
+      const isBold = Boolean(getFirstDirectChildByLocalName(rPr, "b"));
+      const isItalic = Boolean(getFirstDirectChildByLocalName(rPr, "i"));
+      const szEl = getFirstDirectChildByLocalName(rPr, "sz");
+      const szHalfPts = szEl ? parseFloat(getAttr(szEl, "val")) : NaN;
+      const colorEl = getFirstDirectChildByLocalName(rPr, "color");
+      const colorHex = colorEl ? parseColorVal(getAttr(colorEl, "val"), null) : null;
+
+      let text = "";
+      for (let i = 0; i < r.childNodes.length; i++) {
+        const child = r.childNodes[i];
+        if (child.localName === "t") text += child.textContent || "";
+        else if (child.localName === "br") text += "<br/>";
+        else if (child.localName === "tab") text += "&emsp;";
+      }
+
+      if (!text) return;
+      let span = escapeHtml(text)
+        .replace(/&lt;br\/&gt;/g, "<br/>")
+        .replace(/&amp;emsp;/g, "&emsp;");
+      const styles = [];
+      if (!Number.isNaN(szHalfPts) && szHalfPts > 0) {
+        styles.push(`font-size:${(szHalfPts / 2).toFixed(1)}pt`);
+      }
+      if (colorHex) {
+        styles.push(`color:${colorHex}`);
+      }
+      if (isBold) span = `<strong>${span}</strong>`;
+      if (isItalic) span = `<em>${span}</em>`;
+      if (styles.length) {
+        span = `<span style="${styles.join(";")}">${span}</span>`;
+      }
+      runHtml += span;
+    });
+
+    if (!runHtml.trim()) return;
+
+    if (numPr) {
+      if (!inList) {
+        htmlParts.push("<ul>");
+        inList = true;
+      }
+      htmlParts.push(`<li style="text-align:${align};">${runHtml}</li>`);
+    } else {
+      if (inList) {
+        htmlParts.push("</ul>");
+        inList = false;
+      }
+      htmlParts.push(`<p style="text-align:${align};">${runHtml}</p>`);
+    }
+  });
+
+  if (inList) htmlParts.push("</ul>");
+  return htmlParts.join("");
+}
+
+function parseDrawingMLShapeElement(shapeEl, offsetX = 0, offsetY = 0) {
+  const spPr = getFirstDirectChildByLocalName(shapeEl, "spPr");
+  if (!spPr) return null;
+
+  const xfrm = getFirstDirectChildByLocalName(spPr, "xfrm");
+  const off = getFirstDirectChildByLocalName(xfrm, "off");
+  const ext = getFirstDirectChildByLocalName(xfrm, "ext");
+
+  const EMU_PER_PX = 9525;
+  const x = offsetX + (off ? parseFloat(getAttr(off, "x") || "0") / EMU_PER_PX : 0);
+  const y = offsetY + (off ? parseFloat(getAttr(off, "y") || "0") / EMU_PER_PX : 0);
+  const w = ext ? Math.max(1, parseFloat(getAttr(ext, "cx") || "0") / EMU_PER_PX) : 120;
+  const h = ext ? Math.max(1, parseFloat(getAttr(ext, "cy") || "0") / EMU_PER_PX) : 40;
+  const flipH = getAttr(xfrm, "flipH") === "1";
+  const flipV = getAttr(xfrm, "flipV") === "1";
+
+  const prstGeom = getFirstDirectChildByLocalName(spPr, "prstGeom");
+  const prst = getAttr(prstGeom, "prst") || "rect";
+
+  let fill = "none";
+  const noFill = getFirstDirectChildByLocalName(spPr, "noFill");
+  if (!noFill) {
+    const solidFill = getFirstDirectChildByLocalName(spPr, "solidFill");
+    const srgb = getFirstDirectChildByLocalName(solidFill, "srgbClr");
+    if (srgb) {
+      fill = parseColorVal(getAttr(srgb, "val"), "none");
+    }
+  }
+
+  let stroke = "#111827";
+  let strokeWidth = 1.35;
+  let dashArray = "";
+  let hasHeadArrow = false;
+  let hasTailArrow = false;
+
+  const ln = getFirstDirectChildByLocalName(spPr, "ln");
+  if (ln) {
+    const lnW = getAttr(ln, "w");
+    if (lnW) strokeWidth = Math.max(1, parseFloat(lnW) / 12700);
+    if (getFirstDirectChildByLocalName(ln, "noFill")) {
+      stroke = "none";
+    } else {
+      const lnSolid = getFirstDirectChildByLocalName(ln, "solidFill");
+      const lnSrgb = getFirstDirectChildByLocalName(lnSolid, "srgbClr");
+      if (lnSrgb) stroke = parseColorVal(getAttr(lnSrgb, "val"), "#111827");
+    }
+    const dash = getFirstDirectChildByLocalName(ln, "prstDash");
+    const dashVal = getAttr(dash, "val");
+    if (dashVal && dashVal !== "solid") dashArray = "5,4";
+
+    const headEnd = getFirstDirectChildByLocalName(ln, "headEnd");
+    const tailEnd = getFirstDirectChildByLocalName(ln, "tailEnd");
+    if (headEnd && getAttr(headEnd, "type") && getAttr(headEnd, "type") !== "none") {
+      hasHeadArrow = true;
+    }
+    if (tailEnd && getAttr(tailEnd, "type") && getAttr(tailEnd, "type") !== "none") {
+      hasTailArrow = true;
+    }
+  }
+
+  const txbx = getFirstByLocalName(shapeEl, "txbxContent");
+  const innerHtml = renderRichParagraphsFromTxbx(txbx);
+
+  return {
+    type: "dml",
+    prst,
+    x,
+    y,
+    w,
+    h,
+    flipH,
+    flipV,
+    fill,
+    stroke,
+    strokeWidth,
+    dashArray,
+    hasHeadArrow,
+    hasTailArrow,
+    innerHtml
+  };
+}
+
+function parseDrawingMLGroup(wpgEl, parentOffsetX = 0, parentOffsetY = 0) {
+  const grpSpPr = getFirstDirectChildByLocalName(wpgEl, "grpSpPr");
+  const xfrm = getFirstDirectChildByLocalName(grpSpPr, "xfrm");
+  const off = getFirstDirectChildByLocalName(xfrm, "off");
+  const ext = getFirstDirectChildByLocalName(xfrm, "ext");
+  const chOff = getFirstDirectChildByLocalName(xfrm, "chOff");
+  const chExt = getFirstDirectChildByLocalName(xfrm, "chExt");
+
+  const EMU_PER_PX = 9525;
+  const gx = off ? parseFloat(getAttr(off, "x") || "0") / EMU_PER_PX : 0;
+  const gy = off ? parseFloat(getAttr(off, "y") || "0") / EMU_PER_PX : 0;
+  const gw = ext ? parseFloat(getAttr(ext, "cx") || "0") / EMU_PER_PX : 0;
+  const gh = ext ? parseFloat(getAttr(ext, "cy") || "0") / EMU_PER_PX : 0;
+
+  const cx = chOff ? parseFloat(getAttr(chOff, "x") || "0") / EMU_PER_PX : gx;
+  const cy = chOff ? parseFloat(getAttr(chOff, "y") || "0") / EMU_PER_PX : gy;
+  const cw = chExt ? parseFloat(getAttr(chExt, "cx") || "0") / EMU_PER_PX : gw;
+  const ch = chExt ? parseFloat(getAttr(chExt, "cy") || "0") / EMU_PER_PX : gh;
+
+  const scaleX = cw > 0 && gw > 0 ? gw / cw : 1;
+  const scaleY = ch > 0 && gh > 0 ? gh / ch : 1;
+
+  const items = [];
+  const kids = wpgEl.children;
+  for (let i = 0; i < kids.length; i++) {
+    const child = kids[i];
+    if (child.localName === "wsp" || child.localName === "cxnSp") {
+      const parsed = parseDrawingMLShapeElement(child, 0, 0);
+      if (parsed) {
+        parsed.x = parentOffsetX + gx + (parsed.x - cx) * scaleX;
+        parsed.y = parentOffsetY + gy + (parsed.y - cy) * scaleY;
+        parsed.w = parsed.w * scaleX;
+        parsed.h = parsed.h * scaleY;
+        items.push(parsed);
+      }
+    } else if (child.localName === "wgp") {
+      const nested = parseDrawingMLGroup(
+        child,
+        parentOffsetX + gx - cx * scaleX,
+        parentOffsetY + gy - cy * scaleY
+      );
+      items.push(...nested);
+    }
+  }
+  return items;
+}
+
+function parseVmlStyleBox(styleStr) {
+  const map = {};
+  (styleStr || "").split(";").forEach((part) => {
+    const [k, v] = part.split(":");
+    if (k && v) map[k.trim().toLowerCase()] = v.trim();
+  });
+  const toPx = (val) => {
+    if (!val) return 0;
+    const num = parseFloat(val);
+    if (Number.isNaN(num)) return 0;
+    if (val.endsWith("pt")) return (num * 96) / 72;
+    if (val.endsWith("in")) return num * 96;
+    if (val.endsWith("cm")) return (num * 96) / 2.54;
+    if (val.endsWith("mm")) return (num * 96) / 25.4;
+    return num;
+  };
+  return {
+    x: toPx(map.left || map["margin-left"]),
+    y: toPx(map.top || map["margin-top"]),
+    w: toPx(map.width),
+    h: toPx(map.height)
+  };
+}
+
+function parseVmlPictElement(pictEl, mediaMap) {
+  const items = [];
+  const groups = getDirectChildrenByLocalName(pictEl, "group");
+  const parseSingleVml = (el, ox = 0, oy = 0, sx = 1, sy = 1) => {
+    const tag = el.localName;
+    const box = parseVmlStyleBox(getAttr(el, "style"));
+
+    const imageData = getFirstDirectChildByLocalName(el, "imagedata");
+    if (imageData && mediaMap) {
+      const rId = getAttr(imageData, "id") || getAttr(imageData, "relid");
+      const dataUrl = rId ? mediaMap.get(rId) : null;
+      if (dataUrl) {
+        items.push({
+          type: "vml-image",
+          dataUrl,
+          w: Math.max(40, box.w * sx || 320),
+          h: Math.max(30, box.h * sy || 240)
+        });
+        return;
+      }
     }
 
-    if (sections.length === 0 && bodyChildren.length > 0) {
-      sections.push({
-        id: "sec-1-document",
-        title: "Full Manuscript",
-        nodes: bodyChildren.map((n) => n.cloneNode(true))
+    const fillcolor = parseColorVal(getAttr(el, "fillcolor"), "#ffffff");
+    const filled = getAttr(el, "filled") !== "f" && getAttr(el, "filled") !== "false";
+    const strokecolor = parseColorVal(getAttr(el, "strokecolor"), "#111827");
+    const stroked = getAttr(el, "stroked") !== "f" && getAttr(el, "stroked") !== "false";
+    const strokeEl = getFirstDirectChildByLocalName(el, "stroke");
+    const hasTailArrow = Boolean(
+      strokeEl && getAttr(strokeEl, "endarrow") && getAttr(strokeEl, "endarrow") !== "none"
+    );
+    const hasHeadArrow = Boolean(
+      strokeEl && getAttr(strokeEl, "startarrow") && getAttr(strokeEl, "startarrow") !== "none"
+    );
+
+    if (tag === "line") {
+      const fromParts = (getAttr(el, "from") || "0,0")
+        .split(",")
+        .map((v) => parseVmlStyleBox(`width:${v.trim()}`).w);
+      const toParts = (getAttr(el, "to") || "0,0")
+        .split(",")
+        .map((v) => parseVmlStyleBox(`width:${v.trim()}`).w);
+      const x1 = ox + fromParts[0] * sx;
+      const y1 = oy + fromParts[1] * sy;
+      const x2 = ox + toParts[0] * sx;
+      const y2 = oy + toParts[1] * sy;
+      items.push({
+        type: "vml-line",
+        prst: "line",
+        x: Math.min(x1, x2),
+        y: Math.min(y1, y2),
+        w: Math.max(1, Math.abs(x2 - x1)),
+        h: Math.max(1, Math.abs(y2 - y1)),
+        x1,
+        y1,
+        x2,
+        y2,
+        fill: "none",
+        stroke: stroked ? strokecolor : "none",
+        strokeWidth: 1.5,
+        dashArray: "",
+        hasHeadArrow,
+        hasTailArrow,
+        innerHtml: ""
+      });
+      return;
+    }
+
+    const txbx = getFirstByLocalName(el, "txbxContent");
+    const innerHtml = renderRichParagraphsFromTxbx(txbx);
+    const prst = tag === "roundrect" ? "roundRect" : tag === "oval" ? "ellipse" : "rect";
+
+    items.push({
+      type: "vml",
+      prst,
+      x: ox + box.x * sx,
+      y: oy + box.y * sy,
+      w: Math.max(12, box.w * sx),
+      h: Math.max(12, box.h * sy),
+      fill: filled ? fillcolor : "none",
+      stroke: stroked ? strokecolor : "none",
+      strokeWidth: 1.35,
+      dashArray: "",
+      hasHeadArrow,
+      hasTailArrow,
+      innerHtml
+    });
+  };
+
+  if (groups.length > 0) {
+    groups.forEach((grp) => {
+      const gBox = parseVmlStyleBox(getAttr(grp, "style"));
+      const coordOrigin = (getAttr(grp, "coordorigin") || "0,0").split(",").map(Number);
+      const coordSize = (
+        getAttr(grp, "coordsize") || `${gBox.w || 100},${gBox.h || 100}`
+      )
+        .split(",")
+        .map(Number);
+      const sx = coordSize[0] ? (gBox.w || coordSize[0]) / coordSize[0] : 1;
+      const sy = coordSize[1] ? (gBox.h || coordSize[1]) / coordSize[1] : 1;
+      const kids = grp.children;
+      for (let i = 0; i < kids.length; i++) {
+        const ch = kids[i];
+        if (["rect", "roundrect", "oval", "shape", "line"].includes(ch.localName)) {
+          parseSingleVml(ch, -coordOrigin[0] * sx, -coordOrigin[1] * sy, sx, sy);
+        }
+      }
+    });
+  } else {
+    const kids = pictEl.children;
+    for (let i = 0; i < kids.length; i++) {
+      const ch = kids[i];
+      if (["rect", "roundrect", "oval", "shape", "line"].includes(ch.localName)) {
+        parseSingleVml(ch, 0, 0, 1, 1);
+      }
+    }
+  }
+
+  return items;
+}
+
+function buildHtmlFromShapeItems(items, svgId) {
+  if (!items || !items.length) return "";
+
+  if (items.length === 1 && items[0].type === "vml-image") {
+    return `<img src="${items[0].dataUrl}" alt="Embedded Figure" style="max-width:100%;width:${Math.round(
+      items[0].w
+    )}px;height:auto;" />`;
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  items.forEach((it) => {
+    if (it.type === "vml-image") return;
+    minX = Math.min(minX, it.x);
+    minY = Math.min(minY, it.y);
+    maxX = Math.max(maxX, it.x + it.w);
+    maxY = Math.max(maxY, it.y + it.h);
+  });
+
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return "";
+
+  const pad = 12;
+  const vbW = Math.max(40, Math.ceil(maxX - minX + pad * 2));
+  const vbH = Math.max(24, Math.ceil(maxY - minY + pad * 2));
+
+  const markerId = `w2r-arrow-${svgId}`;
+  const svgEls = [
+    `<defs>`,
+    `<marker id="${markerId}" markerWidth="10" markerHeight="7" refX="8" refY="3.5" orient="auto" markerUnits="strokeWidth">`,
+    `<polygon points="0 0, 10 3.5, 0 7" fill="#111827" />`,
+    `</marker>`,
+    `</defs>`
+  ];
+
+  items.forEach((it) => {
+    if (it.type === "vml-image") return;
+    const x = it.x - minX + pad;
+    const y = it.y - minY + pad;
+    const w = it.w;
+    const h = it.h;
+    const strokeAttr =
+      it.stroke && it.stroke !== "none"
+        ? `stroke="${it.stroke}" stroke-width="${it.strokeWidth}"`
+        : `stroke="none"`;
+    const dashAttr = it.dashArray ? `stroke-dasharray="${it.dashArray}"` : "";
+    const fillAttr = it.fill && it.fill !== "none" ? `fill="${it.fill}"` : `fill="none"`;
+
+    const isLine =
+      it.type === "vml-line" || it.prst === "line" || it.prst.includes("Connector");
+
+    if (isLine) {
+      let x1 = it.type === "vml-line" ? it.x1 - minX + pad : x;
+      let y1 = it.type === "vml-line" ? it.y1 - minY + pad : y;
+      let x2 = it.type === "vml-line" ? it.x2 - minX + pad : x + w;
+      let y2 = it.type === "vml-line" ? it.y2 - minY + pad : y + h;
+      if (it.flipH) [x1, x2] = [x2, x1];
+      if (it.flipV) [y1, y2] = [y2, y1];
+      const endMarker = it.hasTailArrow ? `marker-end="url(#${markerId})"` : "";
+      const startMarker = it.hasHeadArrow ? `marker-start="url(#${markerId})"` : "";
+      svgEls.push(
+        `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(
+          1
+        )}" ${strokeAttr} ${dashAttr} ${startMarker} ${endMarker} />`
+      );
+      return;
+    }
+
+    if (
+      it.prst === "rightArrow" ||
+      it.prst === "leftArrow" ||
+      it.prst === "downArrow" ||
+      it.prst === "upArrow"
+    ) {
+      const arrowFill = it.fill && it.fill !== "none" ? it.fill : "#111827";
+      let pts = "";
+      if (it.prst === "rightArrow") {
+        const headW = Math.min(w * 0.45, 16);
+        const shaftH = h * 0.36;
+        const topY = y + (h - shaftH) / 2;
+        const botY = topY + shaftH;
+        pts = `${x},${topY} ${x + w - headW},${topY} ${x + w - headW},${y} ${x + w},${
+          y + h / 2
+        } ${x + w - headW},${y + h} ${x + w - headW},${botY} ${x},${botY}`;
+      } else if (it.prst === "leftArrow") {
+        const headW = Math.min(w * 0.45, 16);
+        const shaftH = h * 0.36;
+        const topY = y + (h - shaftH) / 2;
+        const botY = topY + shaftH;
+        pts = `${x + w},${topY} ${x + headW},${topY} ${x + headW},${y} ${x},${y + h / 2} ${
+          x + headW
+        },${y + h} ${x + headW},${botY} ${x + w},${botY}`;
+      } else if (it.prst === "downArrow") {
+        const headH = Math.min(h * 0.45, 16);
+        const shaftW = w * 0.36;
+        const leftX = x + (w - shaftW) / 2;
+        const rightX = leftX + shaftW;
+        pts = `${leftX},${y} ${rightX},${y} ${rightX},${y + h - headH} ${x + w},${
+          y + h - headH
+        } ${x + w / 2},${y + h} ${x},${y + h - headH} ${leftX},${y + h - headH}`;
+      } else {
+        const headH = Math.min(h * 0.45, 16);
+        const shaftW = w * 0.36;
+        const leftX = x + (w - shaftW) / 2;
+        const rightX = leftX + shaftW;
+        pts = `${leftX},${y + h} ${rightX},${y + h} ${rightX},${y + headH} ${x + w},${
+          y + headH
+        } ${x + w / 2},${y} ${x},${y + headH} ${leftX},${y + headH}`;
+      }
+      svgEls.push(`<polygon points="${pts}" fill="${arrowFill}" ${strokeAttr} />`);
+    } else if (it.prst === "ellipse") {
+      svgEls.push(
+        `<ellipse cx="${(x + w / 2).toFixed(1)}" cy="${(y + h / 2).toFixed(1)}" rx="${(
+          w / 2
+        ).toFixed(1)}" ry="${(h / 2).toFixed(1)}" ${fillAttr} ${strokeAttr} ${dashAttr} />`
+      );
+    } else {
+      const rx = it.prst === "roundRect" ? Math.min(12, w * 0.12, h * 0.12) : 0;
+      svgEls.push(
+        `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(
+          1
+        )}" rx="${rx.toFixed(1)}" ${fillAttr} ${strokeAttr} ${dashAttr} />`
+      );
+    }
+
+    if (it.innerHtml) {
+      svgEls.push(
+        `<foreignObject x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(
+          1
+        )}" height="${h.toFixed(1)}">`,
+        `<div xmlns="http://www.w3.org/1999/xhtml" class="word-shape-fo-box">${it.innerHtml}</div>`,
+        `</foreignObject>`
+      );
+    }
+  });
+
+  return `<svg class="word-shape-svg" viewBox="0 0 ${vbW} ${vbH}" width="${vbW}" height="${vbH}" xmlns="http://www.w3.org/2000/svg">${svgEls.join(
+    ""
+  )}</svg>`;
+}
+
+function normalizeAnchoredDrawingsToInline(xmlDoc) {
+  const WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+  const anchors = getElementsByLocalName(xmlDoc, "anchor");
+  let changed = false;
+
+  anchors.forEach((anchor) => {
+    if (getAttr(anchor, "behindDoc") === "1") return;
+    const graphic = getFirstDirectChildByLocalName(anchor, "graphic");
+    if (!graphic) return;
+
+    const inlineEl = xmlDoc.createElementNS(WP_NS, "wp:inline");
+    inlineEl.setAttribute("distT", "0");
+    inlineEl.setAttribute("distB", "0");
+    inlineEl.setAttribute("distL", "0");
+    inlineEl.setAttribute("distR", "0");
+
+    const extent = getFirstDirectChildByLocalName(anchor, "extent");
+    if (extent) inlineEl.appendChild(extent.cloneNode(true));
+
+    const effectExtent = xmlDoc.createElementNS(WP_NS, "wp:effectExtent");
+    effectExtent.setAttribute("l", "0");
+    effectExtent.setAttribute("t", "0");
+    effectExtent.setAttribute("r", "0");
+    effectExtent.setAttribute("b", "0");
+    inlineEl.appendChild(effectExtent);
+
+    const docPr = getFirstDirectChildByLocalName(anchor, "docPr");
+    if (docPr) inlineEl.appendChild(docPr.cloneNode(true));
+
+    const cNvGraphicFramePr = getFirstDirectChildByLocalName(anchor, "cNvGraphicFramePr");
+    if (cNvGraphicFramePr) inlineEl.appendChild(cNvGraphicFramePr.cloneNode(true));
+
+    inlineEl.appendChild(graphic.cloneNode(true));
+
+    if (anchor.parentNode) {
+      anchor.parentNode.replaceChild(inlineEl, anchor);
+      changed = true;
+    }
+  });
+
+  return changed;
+}
+
+function getParagraphAlignment(parentP) {
+  const pPr = getFirstDirectChildByLocalName(parentP, "pPr");
+  const jc = getFirstDirectChildByLocalName(pPr, "jc");
+  const jcVal = getAttr(jc, "val");
+  return jcVal === "left" ? "left" : jcVal === "right" ? "right" : "center";
+}
+
+function extractShapeItemsFromContainer(container, mediaMap) {
+  if (!container) return [];
+
+  const groups = getElementsByLocalName(container, "wgp");
+  const shapes = getElementsByLocalName(container, "wsp");
+  const connectors = getElementsByLocalName(container, "cxnSp");
+
+  const items = [];
+  if (groups.length > 0) {
+    groups.forEach((g) => items.push(...parseDrawingMLGroup(g, 0, 0)));
+  } else {
+    [...shapes, ...connectors].forEach((s) => {
+      const parsed = parseDrawingMLShapeElement(s, 0, 0);
+      if (parsed) items.push(parsed);
+    });
+  }
+
+  // Legacy VML fallback (mc:Fallback branches use <w:pict> instead of <w:drawing>)
+  if (items.length === 0) {
+    getElementsByLocalName(container, "pict").forEach((pict) => {
+      items.push(...parseVmlPictElement(pict, mediaMap));
+    });
+  }
+
+  return items;
+}
+
+function insertShapePlaceholder(xmlDoc, W_NS, parentP, sourceEl, shapeIdx) {
+  const replacementP = xmlDoc.createElementNS(W_NS, "w:p");
+  const r = xmlDoc.createElementNS(W_NS, "w:r");
+  const t = xmlDoc.createElementNS(W_NS, "w:t");
+  t.textContent = `__W2R_SHAPE_${shapeIdx}__`;
+  r.appendChild(t);
+  replacementP.appendChild(r);
+
+  if (parentP && parentP.parentNode) {
+    parentP.parentNode.insertBefore(replacementP, parentP);
+  } else if (sourceEl && sourceEl.parentNode) {
+    sourceEl.parentNode.insertBefore(replacementP, sourceEl);
+  }
+
+  if (sourceEl && sourceEl.parentNode) {
+    sourceEl.parentNode.removeChild(sourceEl);
+  }
+}
+
+function isInsideAlternateContent(el) {
+  let node = el ? el.parentNode : null;
+  while (node && node.nodeType === 1) {
+    if (node.localName === "AlternateContent") return true;
+    node = node.parentNode;
+  }
+  return false;
+}
+
+function replaceShapesAndVmlInXml(xmlDoc, mediaMap, idPrefix = "w2r") {
+  const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const extractedShapes = [];
+  let modified = false;
+
+  // Word stores modern DrawingML shapes and legacy VML shapes inside one
+  // <mc:AlternateContent> wrapper. Process that wrapper as a single unit: pick
+  // one branch, extract it once, then drop the whole wrapper.
+  //
+  // The previous code handled both branches, so every diagram was rendered
+  // twice, and it left an empty <mc:AlternateContent> behind, which crashes
+  // docx-preview with "Cannot read properties of null (reading 'localName')".
+  const alternateContents = getElementsByLocalName(xmlDoc, "AlternateContent");
+  alternateContents.forEach((alt) => {
+    if (!alt.parentNode || !alt.isConnected) return;
+
+    const choice = getFirstDirectChildByLocalName(alt, "Choice");
+    const fallback = getFirstDirectChildByLocalName(alt, "Fallback");
+
+    const choiceRaw = extractShapeItemsFromContainer(choice, mediaMap);
+    const fallbackRaw = extractShapeItemsFromContainer(fallback, mediaMap);
+
+    // Image-only fallbacks are left for docx-preview; only real shape
+    // diagrams are extracted here.
+    const choiceItems = choiceRaw.some((it) => it.type !== "vml-image") ? choiceRaw : [];
+    const fallbackItems = fallbackRaw.some((it) => it.type !== "vml-image") ? fallbackRaw : [];
+    const items = choiceItems.length > 0 ? choiceItems : fallbackItems;
+
+    if (items.length === 0) return;
+
+    const parentP = alt.closest ? alt.closest("p") : null;
+    const shapeIdx = extractedShapes.length;
+    extractedShapes.push({
+      html: buildHtmlFromShapeItems(items, `${idPrefix}-${shapeIdx}`),
+      align: getParagraphAlignment(parentP)
+    });
+
+    insertShapePlaceholder(xmlDoc, W_NS, parentP, alt, shapeIdx);
+    modified = true;
+  });
+
+  const drawings = getElementsByLocalName(xmlDoc, "drawing");
+  drawings.forEach((drawing) => {
+    // Any drawing still inside AlternateContent was intentionally left for
+    // docx-preview (for example a picture-only choice branch).
+    if (isInsideAlternateContent(drawing)) return;
+    const items = extractShapeItemsFromContainer(drawing, mediaMap);
+    if (items.length === 0) return;
+
+    const parentP = drawing.closest ? drawing.closest("p") : null;
+    const shapeIdx = extractedShapes.length;
+    extractedShapes.push({
+      html: buildHtmlFromShapeItems(items, `${idPrefix}-${shapeIdx}`),
+      align: getParagraphAlignment(parentP)
+    });
+
+    insertShapePlaceholder(xmlDoc, W_NS, parentP, drawing, shapeIdx);
+    modified = true;
+  });
+
+  const picts = getElementsByLocalName(xmlDoc, "pict");
+  picts.forEach((pict) => {
+    // VML picts inside AlternateContent are the legacy duplicate of the
+    // DrawingML branch. Never extract them separately, or the same figure
+    // would appear twice.
+    if (isInsideAlternateContent(pict)) return;
+    const items = parseVmlPictElement(pict, mediaMap);
+    if (items.length === 0) return;
+
+    const parentP = pict.closest ? pict.closest("p") : null;
+    const shapeIdx = extractedShapes.length;
+    extractedShapes.push({
+      html: buildHtmlFromShapeItems(items, `${idPrefix}-${shapeIdx}`),
+      align: getParagraphAlignment(parentP)
+    });
+
+    insertShapePlaceholder(xmlDoc, W_NS, parentP, pict, shapeIdx);
+    modified = true;
+  });
+
+  // Never hand docx-preview an AlternateContent whose branches were emptied.
+  getElementsByLocalName(xmlDoc, "AlternateContent").forEach((alt) => {
+    if (!alt.parentNode || !alt.isConnected) return;
+    const choice = getFirstDirectChildByLocalName(alt, "Choice");
+    const fallback = getFirstDirectChildByLocalName(alt, "Fallback");
+    const hasChoice = Boolean(choice && choice.firstElementChild);
+    const hasFallback = Boolean(fallback && fallback.firstElementChild);
+    if (!hasChoice && !hasFallback) {
+      alt.parentNode.removeChild(alt);
+      modified = true;
+    }
+  });
+
+  return { extractedShapes, modified };
+}
+
+/* Single-pass DOCX package inspection & zero-deflate STORE buffer cache */
+async function getParsedDocxData(arrayBuffer) {
+  if (parsedDocxCache && parsedDocxCache.rawBuffer === arrayBuffer) {
+    return parsedDocxCache;
+  }
+
+  const meta = {
+    pageHeightPx: 1056,
+    hasTitlePage: false,
+    pgNumStart: 1,
+    extractedShapes: [],
+    extractedTables: []
+  };
+
+  if (!window.JSZip) {
+    parsedDocxCache = { rawBuffer: arrayBuffer, normalizedBuffer: arrayBuffer, meta };
+    return parsedDocxCache;
+  }
+
+  try {
+    const zip = await window.JSZip.loadAsync(arrayBuffer);
+    const docXmlFile = zip.file("word/document.xml");
+    if (!docXmlFile) {
+      parsedDocxCache = { rawBuffer: arrayBuffer, normalizedBuffer: arrayBuffer, meta };
+      return parsedDocxCache;
+    }
+
+    const xmlText = await docXmlFile.async("string");
+    const xmlDoc = new DOMParser().parseFromString(xmlText, "application/xml");
+    const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+    // Only base64-encode rels media if legacy VML <v:imagedata> tags are actually present
+    const hasVmlImageData = getElementsByLocalName(xmlDoc, "imagedata").length > 0;
+    const mediaMap = hasVmlImageData ? await buildMediaDataUrlMap(zip) : new Map();
+    const tableStyleMap = await buildTableStyleBorderMap(zip);
+
+    const sectPr = getFirstByLocalName(xmlDoc, "sectPr");
+    if (sectPr) {
+      const pgSz = getFirstDirectChildByLocalName(sectPr, "pgSz");
+      if (pgSz) {
+        const hTwips = parseFloat(getAttr(pgSz, "h") || "15840");
+        if (hTwips > 0) meta.pageHeightPx = (hTwips * 96) / 1440;
+      }
+      if (getFirstDirectChildByLocalName(sectPr, "titlePg")) {
+        meta.hasTitlePage = true;
+      }
+      const pgNumType = getFirstDirectChildByLocalName(sectPr, "pgNumType");
+      if (pgNumType && getAttr(pgNumType, "start")) {
+        const startVal = parseInt(getAttr(pgNumType, "start"), 10);
+        if (!Number.isNaN(startVal)) meta.pgNumStart = startVal;
+      }
+    }
+
+    meta.extractedTables = extractTableMetadataFromXml(xmlDoc, tableStyleMap);
+
+    const shapeRes = replaceShapesAndVmlInXml(xmlDoc, mediaMap, "w2r");
+    meta.extractedShapes = shapeRes.extractedShapes;
+    let modified = shapeRes.modified;
+
+    if (normalizeAnchoredDrawingsToInline(xmlDoc)) {
+      modified = true;
+    }
+
+    const pbBeforeList = getElementsByLocalName(xmlDoc, "pageBreakBefore");
+    pbBeforeList.forEach((pbBefore) => {
+      if (getAttr(pbBefore, "val") === "0" || getAttr(pbBefore, "val") === "false") return;
+      const pPr = pbBefore.parentNode;
+      const p = pPr ? pPr.parentNode : null;
+      if (!p || !p.parentNode) return;
+
+      const brP = xmlDoc.createElementNS(W_NS, "w:p");
+      const r = xmlDoc.createElementNS(W_NS, "w:r");
+      const br = xmlDoc.createElementNS(W_NS, "w:br");
+      br.setAttributeNS(W_NS, "w:type", "page");
+      r.appendChild(br);
+      brP.appendChild(r);
+      p.parentNode.insertBefore(brP, p);
+      modified = true;
+    });
+
+    let normalizedBuffer = arrayBuffer;
+    if (modified) {
+      zip.file("word/document.xml", new XMLSerializer().serializeToString(xmlDoc));
+      normalizedBuffer = await zip.generateAsync({
+        type: "arraybuffer",
+        compression: "STORE"
       });
     }
 
-    return sections.map((sec, idx) => {
-      const container = document.createElement("div");
-      sec.nodes.forEach((n) => {
-        if (n.tagName && n.tagName.toLowerCase() === "table") {
-          const wrap = document.createElement("div");
-          wrap.className = "table-scroll-wrapper";
-          wrap.appendChild(n);
-          container.appendChild(wrap);
-        } else {
-          n.querySelectorAll("table").forEach((tbl) => {
-            if (!tbl.parentElement.classList.contains("table-scroll-wrapper")) {
-              const wrap = document.createElement("div");
-              wrap.className = "table-scroll-wrapper";
-              tbl.parentNode.insertBefore(wrap, tbl);
-              wrap.appendChild(tbl);
-            }
-          });
-          container.appendChild(n);
+    parsedDocxCache = { rawBuffer: arrayBuffer, normalizedBuffer, meta };
+    return parsedDocxCache;
+  } catch (err) {
+    console.warn("DOCX pre-processing warning:", err);
+    parsedDocxCache = { rawBuffer: arrayBuffer, normalizedBuffer: arrayBuffer, meta };
+    return parsedDocxCache;
+  }
+}
+
+function injectExtractedShapesIntoDom(rootEl, extractedShapes) {
+  if (!extractedShapes || !extractedShapes.length) return;
+  Array.from(rootEl.querySelectorAll("p")).forEach((p) => {
+    const txt = p.textContent.trim();
+    if (!txt.startsWith("__W2R_SHAPE_")) return;
+    const match = txt.match(/^__W2R_SHAPE_(\d+)__$/);
+    if (match) {
+      const idx = parseInt(match[1], 10);
+      const item = extractedShapes[idx];
+      if (item && item.html) {
+        const wrapper = rootEl.ownerDocument.createElement("div");
+        wrapper.className = `word-shape-wrapper align-${item.align || "center"}`;
+        wrapper.innerHTML = item.html;
+        p.replaceWith(wrapper);
+      }
+    }
+  });
+}
+
+function enhanceDocHtmlForReflow(doc, extractedShapes, extractedTables) {
+  injectExtractedShapesIntoDom(doc.body, extractedShapes);
+
+  const tables = Array.from(doc.querySelectorAll("table"));
+  tables.forEach((table, tIdx) => {
+    const meta = extractedTables[tIdx];
+    if (meta) {
+      if (meta.isBorderless) table.classList.add("word-table-borderless");
+      else if (meta.isApaTable) table.classList.add("word-table-apa");
+
+      if (meta.colPercents && meta.colPercents.length > 0) {
+        if (meta.colPercents.length <= 3) {
+          table.classList.add("word-table-compact");
+        }
+        const colgroup = doc.createElement("colgroup");
+        meta.colPercents.forEach((pct) => {
+          const col = doc.createElement("col");
+          col.style.width = `${pct}%`;
+          colgroup.appendChild(col);
+        });
+        table.insertBefore(colgroup, table.firstChild);
+      }
+
+      const trs = Array.from(table.querySelectorAll("tr"));
+      trs.forEach((tr, rIdx) => {
+        const rowMeta = meta.rows?.[rIdx];
+        if (!rowMeta) return;
+        const cells = Array.from(tr.children);
+        cells.forEach((cell, cIdx) => {
+          const cellMeta = rowMeta.cells?.[cIdx];
+          if (!cellMeta) return;
+          if (cellMeta.fill && cellMeta.fill !== "#ffffff" && cellMeta.fill !== "#FFFFFF") {
+            cell.style.backgroundColor = cellMeta.fill;
+          }
+          if (cellMeta.vAlign) {
+            cell.style.verticalAlign = cellMeta.vAlign === "center" ? "middle" : cellMeta.vAlign;
+          }
+          if (cellMeta.textAlign && cellMeta.textAlign !== "left") {
+            cell.style.textAlign = cellMeta.textAlign;
+          }
+        });
+      });
+    }
+
+    if (!table.parentElement || !table.parentElement.classList.contains("table-scroll-wrapper")) {
+      const scrollWrap = doc.createElement("div");
+      scrollWrap.className = "table-scroll-wrapper";
+      table.parentNode.insertBefore(scrollWrap, table);
+      scrollWrap.appendChild(table);
+    }
+  });
+}
+
+/* =========================================================
+   STRICT WORD HEADING SPLITTER (HEADING 1, 2 & 3 ONLY)
+   ========================================================= */
+function isWordHeadingNode(el) {
+  if (!el || !el.tagName) return false;
+  const tag = el.tagName.toUpperCase();
+  if (tag === "H1" && el.classList.contains("word-heading-1")) return true;
+  if (tag === "H2" && el.classList.contains("word-heading-2")) return true;
+  if (tag === "H3" && el.classList.contains("word-heading-3")) return true;
+  return false;
+}
+
+async function buildSectionsFromDocx(arrayBuffer) {
+  const { normalizedBuffer, meta } = await getParsedDocxData(arrayBuffer);
+
+  const options = {
+    styleMap: [
+      "p[style-name='Title'] => p.word-doc-title:fresh",
+      "p[style-name='Subtitle'] => p.word-doc-subtitle:fresh",
+      "p[style-name='Heading 1'] => h1.word-heading-1:fresh",
+      "p[style-name='Heading 2'] => h2.word-heading-2:fresh",
+      "p[style-name='Heading 3'] => h3.word-heading-3:fresh",
+      "p[style-name='Heading 4'] => h4.word-subheading:fresh"
+    ]
+  };
+
+  const result = await mammoth.convertToHtml({ arrayBuffer: normalizedBuffer }, options);
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(result.value, "text/html");
+
+  enhanceDocHtmlForReflow(doc, meta.extractedShapes, meta.extractedTables);
+
+  sections = [];
+  let current = {
+    title: "Title Page",
+    level: 1,
+    nodes: []
+  };
+
+  let inReferences = false;
+
+  Array.from(doc.body.children).forEach((el) => {
+    if (isWordHeadingNode(el)) {
+      if (current.nodes.length > 0 || sections.length > 0) {
+        sections.push(current);
+      }
+      const tag = el.tagName.toUpperCase();
+      const title = el.textContent.replace(/\s+/g, " ").trim() || "Untitled Section";
+      inReferences = /^(references|bibliography)$/i.test(title);
+      const level = tag === "H3" ? 3 : tag === "H2" ? 2 : 1;
+      current = {
+        title,
+        level,
+        nodes: [el.outerHTML]
+      };
+    } else {
+      if (inReferences && el.tagName.toUpperCase() === "P" && el.textContent.trim().length > 0) {
+        el.classList.add("apa-reference");
+      }
+      current.nodes.push(el.outerHTML);
+    }
+  });
+
+  if (current.nodes.length > 0 || sections.length === 0) {
+    sections.push(current);
+  }
+
+  currentSectionIndex = 0;
+  applyIncomingSectionFromUrl();
+  renderNavigationUI();
+}
+
+function applyIncomingSectionFromUrl() {
+  const target = new URLSearchParams(window.location.search).get("section");
+  if (!target) return;
+  const idx = sections.findIndex(
+    (s) => s.title.trim().toLowerCase() === target.trim().toLowerCase()
+  );
+  if (idx !== -1) {
+    currentSectionIndex = idx;
+  }
+}
+
+/* =========================================================
+   RENDER TOC DRAWER & HORIZONTAL SECTION STRIP
+   ========================================================= */
+function renderNavigationUI() {
+  tocList.innerHTML = "";
+  sectionStrip.innerHTML = "";
+
+  sections.forEach((sec, idx) => {
+    const li = document.createElement("li");
+    const tocBtn = document.createElement("button");
+    tocBtn.type = "button";
+    tocBtn.className = `toc-item-btn lvl-${sec.level} ${idx === currentSectionIndex ? "active" : ""}`;
+    tocBtn.textContent = sec.title;
+    tocBtn.addEventListener("click", () => {
+      goToSection(idx);
+      closeTocDrawer();
+    });
+    li.appendChild(tocBtn);
+    tocList.appendChild(li);
+
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = `strip-pill ${idx === currentSectionIndex ? "active" : ""}`;
+    pill.textContent = sec.title;
+    pill.addEventListener("click", () => goToSection(idx));
+    sectionStrip.appendChild(pill);
+  });
+
+  const activePill = sectionStrip.querySelector(".strip-pill.active");
+  if (activePill) {
+    activePill.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+  }
+}
+
+function goToSection(index) {
+  if (index < 0 || index >= sections.length) return;
+  currentSectionIndex = index;
+  renderNavigationUI();
+
+  const sec = sections[currentSectionIndex];
+  updateNotesLinkSection(sec.title);
+
+  if (activeRenderMode === "word") {
+    scrollToSectionInWordView(sec.title);
+  } else {
+    renderReflowSection();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+}
+
+/* =========================================================
+   MODE A: REFLOW SECTION RENDERING
+   ========================================================= */
+function renderReflowSection() {
+  if (!sections.length) return;
+  const sec = sections[currentSectionIndex] || sections[0];
+  updateNotesLinkSection(sec.title);
+
+  sectionProgress.textContent = `Section ${currentSectionIndex + 1} of ${sections.length}`;
+  reflowContent.innerHTML = sec.nodes.join("");
+
+  const atStart = currentSectionIndex === 0;
+  const atEnd = currentSectionIndex >= sections.length - 1;
+  prevSectionBtn.disabled = atStart;
+  bottomPrevBtn.disabled = atStart;
+  nextSectionBtn.disabled = atEnd;
+  bottomNextBtn.disabled = atEnd;
+}
+
+prevSectionBtn.addEventListener("click", () => goToSection(currentSectionIndex - 1));
+bottomPrevBtn.addEventListener("click", () => goToSection(currentSectionIndex - 1));
+nextSectionBtn.addEventListener("click", () => goToSection(currentSectionIndex + 1));
+bottomNextBtn.addEventListener("click", () => goToSection(currentSectionIndex + 1));
+
+// Touch swipe navigation on mobile reflow view
+let touchStartX = 0;
+let touchStartY = 0;
+reflowReaderView.addEventListener(
+  "touchstart",
+  (e) => {
+    touchStartX = e.changedTouches[0].screenX;
+    touchStartY = e.changedTouches[0].screenY;
+  },
+  { passive: true }
+);
+
+reflowReaderView.addEventListener(
+  "touchend",
+  (e) => {
+    if (activeRenderMode !== "reflow") return;
+    const dx = e.changedTouches[0].screenX - touchStartX;
+    const dy = e.changedTouches[0].screenY - touchStartY;
+    if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      if (dx < 0) goToSection(currentSectionIndex + 1);
+      else goToSection(currentSectionIndex - 1);
+    }
+  },
+  { passive: true }
+);
+
+/* =========================================================
+   MODE B: PAGE-BY-PAGE WORD FORMAT (DOCX-PREVIEW + PAGINATOR)
+   ========================================================= */
+function enhanceWordPreviewDom(container, meta) {
+  injectExtractedShapesIntoDom(container, meta.extractedShapes);
+
+  Array.from(container.querySelectorAll("section.docx img, section.docx svg")).forEach(
+    (mediaEl) => {
+      const parentP = mediaEl.closest("p");
+      if (parentP) {
+        parentP.classList.add("w2r-media-paragraph");
+      }
+    }
+  );
+
+  const tables = Array.from(container.querySelectorAll("section.docx table"));
+  tables.forEach((table, tIdx) => {
+    const tMeta = meta.extractedTables?.[tIdx];
+    if (!tMeta) return;
+
+    if (tMeta.isGridTable) {
+      table.classList.add("w2r-word-grid-table");
+    } else if (tMeta.isApaTable) {
+      table.classList.add("w2r-word-apa-table");
+    }
+
+    if (tMeta.colPercents && tMeta.colPercents.length > 0 && !table.querySelector("colgroup")) {
+      const colgroup = document.createElement("colgroup");
+      tMeta.colPercents.forEach((pct) => {
+        const col = document.createElement("col");
+        col.style.width = `${pct}%`;
+        colgroup.appendChild(col);
+      });
+      table.insertBefore(colgroup, table.firstChild);
+    }
+
+    const trs = Array.from(
+      table.querySelectorAll(":scope > thead > tr, :scope > tbody > tr, :scope > tr")
+    );
+    trs.forEach((tr, rIdx) => {
+      const rowMeta = tMeta.rows?.[rIdx];
+      if (!rowMeta) return;
+      const cells = Array.from(tr.children);
+      cells.forEach((cell, cIdx) => {
+        const cellMeta = rowMeta.cells?.[cIdx];
+        if (!cellMeta) return;
+        if (cellMeta.fill && cellMeta.fill !== "#ffffff" && cellMeta.fill !== "#FFFFFF") {
+          cell.style.backgroundColor = cellMeta.fill;
+        }
+        if (cellMeta.vAlign) {
+          cell.style.verticalAlign = cellMeta.vAlign === "center" ? "middle" : cellMeta.vAlign;
         }
       });
+    });
+  });
+}
 
-      const plainText = container.textContent.replace(/\s+/g, " ").trim();
-      const words = plainText ? plainText.split(" ").length : 0;
-      const readMinutes = Math.max(1, Math.round(words / 200));
-      const isReferences = /^(references|bibliography|works cited)$/i.test(sec.title.trim());
+async function waitForRenderedImages(container, timeoutMs = 1500) {
+  const imgs = Array.from(container.querySelectorAll("img"));
+  if (!imgs.length) return;
 
+  // Do not let one slow figure block the entire page render. docx-preview
+  // gives images explicit dimensions, so pagination can safely continue.
+  await Promise.race([
+    Promise.all(
+      imgs.map((img) => {
+        if (img.complete) return Promise.resolve();
+        return new Promise((resolve) => {
+          img.addEventListener("load", resolve, { once: true });
+          img.addEventListener("error", resolve, { once: true });
+        });
+      })
+    ),
+    new Promise((resolve) => setTimeout(resolve, timeoutMs))
+  ]);
+}
+
+function isStandalonePageNumberNode(el) {
+  if (!el || el.tagName !== "P") return false;
+  const txt = el.textContent.replace(/\s+/g, " ").trim();
+  if (!txt || txt.length > 20) return false;
+  return /^(?:page\s*)?\d+(?:\s*(?:of|\/)\s*\d+)?$/i.test(txt);
+}
+
+function getDirectTableRows(tableEl) {
+  return Array.from(
+    tableEl.querySelectorAll(":scope > thead > tr, :scope > tbody > tr, :scope > tr")
+  );
+}
+
+function splitTableAcrossPages(tableEl, initialRemainingHeight, fullPageUsableHeight) {
+  const rows = getDirectTableRows(tableEl);
+  if (rows.length <= 2) return null;
+
+  const rowHeights = rows.map((r) => Math.max(20, r.getBoundingClientRect().height || 26));
+  const headerRow = rows[0];
+  const headerH = rowHeights[0];
+
+  if (headerH + rowHeights[1] > initialRemainingHeight) {
+    return null;
+  }
+
+  const slices = [];
+  let currentSlice = [headerRow];
+  let accH = headerH;
+  let limitH = initialRemainingHeight;
+
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    const rH = rowHeights[i];
+
+    if (accH + rH <= limitH || currentSlice.length === 1) {
+      currentSlice.push(r);
+      accH += rH;
+    } else {
+      slices.push({ rows: currentSlice, height: accH });
+      currentSlice = [headerRow, r];
+      accH = headerH + rH;
+      limitH = fullPageUsableHeight;
+    }
+  }
+
+  if (currentSlice.length > 0) {
+    slices.push({ rows: currentSlice, height: accH });
+  }
+
+  if (slices.length <= 1) return null;
+
+  const colgroup = tableEl.querySelector(":scope > colgroup");
+  const origTbody = tableEl.querySelector(":scope > tbody");
+
+  return slices.map((slice) => {
+    const clonedTable = tableEl.cloneNode(false);
+    if (colgroup) clonedTable.appendChild(colgroup.cloneNode(true));
+    const tbody = origTbody ? origTbody.cloneNode(false) : document.createElement("tbody");
+    slice.rows.forEach((tr) => tbody.appendChild(tr.cloneNode(true)));
+    clonedTable.appendChild(tbody);
+    return { tableEl: clonedTable, height: slice.height };
+  });
+}
+
+function paginateWordSections(container, docMeta) {
+  const wrapper = container.querySelector(".docx-wrapper");
+  if (!wrapper) return;
+
+  const originalSections = Array.from(wrapper.querySelectorAll(":scope > section.docx"));
+  const plans = [];
+
+  // Read phase: measure every section before mutating any of them. Interleaving
+  // reads and writes forces a full document reflow per section, which is very
+  // noticeable once shapes/tables make each page expensive to lay out.
+  originalSections.forEach((sec) => {
+    const computed = getComputedStyle(sec);
+    const minH = parseFloat(computed.minHeight);
+    const targetPageHeight = !Number.isNaN(minH) && minH > 200 ? minH : docMeta.pageHeightPx;
+
+    const padTop = parseFloat(computed.paddingTop) || 0;
+    const padBottom = parseFloat(computed.paddingBottom) || 0;
+    const headerEl = sec.querySelector(":scope > header");
+    const footerEl = sec.querySelector(":scope > footer");
+    const articleEls = Array.from(sec.querySelectorAll(":scope > article"));
+    const articleEl = articleEls[0] || sec;
+
+    // docx-preview creates an extra <article> for a continuous section break.
+    // Treat all of its articles as one stream so the following content (often
+    // a table) is paginated with the rest instead of forming one very tall page.
+    const children =
+      articleEls.length > 1
+        ? articleEls.flatMap((article) => Array.from(article.children))
+        : Array.from(articleEl.children);
+
+    const headerH = headerEl ? headerEl.getBoundingClientRect().height : 0;
+    const footerH = footerEl ? footerEl.getBoundingClientRect().height : 0;
+    const usableHeight = Math.max(
+      180,
+      targetPageHeight - padTop - padBottom - headerH - footerH - 8
+    );
+
+    const hasOverflow = sec.scrollHeight > targetPageHeight + 10;
+    const hasStandalonePageNumBreak = children.some(
+      (ch, i) => i > 0 && isStandalonePageNumberNode(ch)
+    );
+
+    if (!hasOverflow && !hasStandalonePageNumBreak) {
+      plans.push({ sec, targetPageHeight, split: false });
+      return;
+    }
+
+    const measuredChildren = children.map((child) => {
+      const childStyle = getComputedStyle(child);
+      const marginTop = parseFloat(childStyle.marginTop) || 0;
+      const marginBottom = parseFloat(childStyle.marginBottom) || 0;
       return {
-        index: idx,
-        id: sec.id,
-        title: sec.title,
-        html: container.innerHTML,
-        words,
-        readMinutes,
-        isReferences
+        node: child,
+        totalH: child.getBoundingClientRect().height + marginTop + marginBottom,
+        isPageNumMarker: isStandalonePageNumberNode(child)
       };
     });
-  }
 
-  async function processDocxBuffer(arrayBuffer) {
-    if (typeof window.mammoth === "undefined") {
-      throw new Error("Document parser (Mammoth.js) failed to load. Check your internet connection and refresh.");
-    }
+    const pageBuckets = [[]];
+    let currentHeight = 0;
 
-    state.currentArrayBuffer = arrayBuffer;
-    state.wordRenderedForBuffer = false;
+    for (let i = 0; i < measuredChildren.length; i++) {
+      const { node: child, totalH: childTotalH, isPageNumMarker } = measuredChildren[i];
 
-    const preservedStyles = new Set([
-      "Title",
-      "Subtitle",
-      "Heading 1",
-      "Heading 2",
-      "Heading 3",
-      "Heading 4"
-    ]);
-
-    const transformParagraphIndent = window.mammoth.transforms
-      ? window.mammoth.transforms.paragraph((paragraph) => {
-          if (paragraph.styleName && preservedStyles.has(paragraph.styleName)) {
-            return paragraph;
-          }
-
-          const indent = paragraph.indent || {};
-          const hanging = parseInt(indent.hanging || "0", 10) || 0;
-          const firstLine = parseInt(indent.firstLine || "0", 10) || 0;
-          const start = parseInt(indent.start || indent.left || "0", 10) || 0;
-
-          // Check if paragraph starts with a literal tab character
-          let startsWithTab = false;
-          if (Array.isArray(paragraph.children) && paragraph.children.length > 0) {
-            const firstRun = paragraph.children[0];
-            if (firstRun && Array.isArray(firstRun.children) && firstRun.children.length > 0) {
-              const firstLeaf = firstRun.children[0];
-              if (firstLeaf && firstLeaf.type === "tab") {
-                startsWithTab = true;
-              } else if (firstLeaf && typeof firstLeaf.value === "string" && /^	+/.test(firstLeaf.value)) {
-                startsWithTab = true;
-                firstLeaf.value = firstLeaf.value.replace(/^	+/, "");
-              }
-            }
-          }
-
-          let mappedStyle = paragraph.styleName;
-          if (hanging >= 240) {
-            mappedStyle = "W2RHanging";
-          } else if ((firstLine >= 240 || startsWithTab) && start >= 360) {
-            mappedStyle = "W2RLeftFirst";
-          } else if (firstLine >= 240 || startsWithTab) {
-            mappedStyle = "W2RFirstLine";
-          } else if (start >= 720) {
-            mappedStyle = "W2RLeft2";
-          } else if (start >= 360) {
-            mappedStyle = "W2RLeft1";
-          }
-
-          return mappedStyle !== paragraph.styleName
-            ? { ...paragraph, styleName: mappedStyle }
-            : paragraph;
-        })
-      : undefined;
-
-    const options = {
-      styleMap: [
-        "p[style-name='Title'] => h1.doc-title:fresh",
-        "p[style-name='Subtitle'] => p.doc-subtitle:fresh",
-        "p[style-name='Heading 1'] => h1:fresh",
-        "p[style-name='Heading 2'] => h2:fresh",
-        "p[style-name='Heading 3'] => h3:fresh",
-        "p[style-name='Heading 4'] => h4:fresh",
-        "p[style-name='W2RFirstLine'] => p.w2r-indent-first:fresh",
-        "p[style-name='W2RHanging'] => p.w2r-indent-hanging:fresh",
-        "p[style-name='W2RLeft1'] => p.w2r-indent-left-1:fresh",
-        "p[style-name='W2RLeft2'] => p.w2r-indent-left-2:fresh",
-        "p[style-name='W2RLeftFirst'] => p.w2r-indent-left-first:fresh"
-      ],
-      ...(transformParagraphIndent ? { transformDocument: transformParagraphIndent } : {})
-    };
-
-    const result = await window.mammoth.convertToHtml({ arrayBuffer: arrayBuffer.slice(0) }, options);
-    state.sections = buildSectionsFromHtml(result.value);
-    state.activeSectionIndex = 0;
-
-    renderNavigationAndDocument();
-
-    el.loadingState.classList.add("hidden");
-    el.errorState.classList.add("hidden");
-    el.documentContainer.classList.remove("hidden");
-
-    if (getEffectiveLayout() === "word") {
-      await ensureWordFormatRendered();
-    }
-
-    if (el.searchInput.value.trim()) {
-      runSearch(el.searchInput.value.trim());
-    }
-  }
-
-  async function ensureWordFormatRendered() {
-    if (!state.currentArrayBuffer) return;
-    if (state.wordRenderedForBuffer) {
-      applyWordCanvasZoom();
-      return;
-    }
-
-    if (typeof window.docx === "undefined" || typeof window.docx.renderAsync !== "function") {
-      el.wordRenderHost.innerHTML = `<div style="padding:2rem;text-align:center;color:var(--text-secondary);">Word layout renderer (docx-preview) could not load from CDN. Please check your connection or switch to Mobile View.</div>`;
-      return;
-    }
-
-    el.wordRenderHost.innerHTML = `<div style="padding:2rem;text-align:center;color:var(--text-secondary);">Rendering original Word formatting...</div>`;
-
-    try {
-      await window.docx.renderAsync(
-        state.currentArrayBuffer.slice(0),
-        el.wordRenderHost,
-        null,
-        {
-          className: "docx",
-          inWrapper: true,
-          ignoreWidth: false,
-          ignoreHeight: false,
-          ignoreFonts: false,
-          breakPages: true,
-          ignoreLastRenderedPageBreak: true,
-          experimental: true,
-          trimXmlDeclaration: true,
-          useBase64URL: true,
-          renderHeaders: true,
-          renderFooters: true,
-          renderFootnotes: true,
-          renderEndnotes: true
-        }
-      );
-
-      cleanupWordPagesAndIndents();
-      state.wordRenderedForBuffer = true;
-      tagWordSectionAnchors();
-      applyWordCanvasZoom();
-      setupWordScrollObserver();
-    } catch (err) {
-      console.error("Word format render error:", err);
-      el.wordRenderHost.innerHTML = `<div style="padding:2rem;text-align:center;color:#ef4444;">Unable to render Word layout: ${escapeHtml(err.message)}</div>`;
-    }
-  }
-
-  function cleanupWordPagesAndIndents() {
-    // 1. Remove accidental completely blank pages caused by duplicate page breaks
-    const pages = Array.from(el.wordRenderHost.querySelectorAll("section.docx"));
-    if (pages.length > 1) {
-      pages.forEach((page) => {
-        const contentRoot = page.querySelector("article") || page;
-        const text = (contentRoot.textContent || "").replace(/[\s\u00A0\u200B]+/g, "");
-        const hasVisual = contentRoot.querySelector("img, table, svg, canvas, hr");
-        if (!text && !hasVisual) {
-          page.remove();
-        }
-      });
-    }
-
-    // 2. Normalize inconsistent paragraph indentation inside rendered Word pages
-    const paragraphs = el.wordRenderHost.querySelectorAll("section.docx article p");
-    paragraphs.forEach((p) => {
-      const align = (p.style.textAlign || "").toLowerCase();
-      if (align === "center" || align === "right") return;
-
-      const textIndentPx = parseFloat(p.style.textIndent || "0") || 0;
-      const firstChild = p.firstElementChild;
-
-      // Case A: Paragraph already has positive first-line indent, strip extra leading spaces/tab-spacers that double-indent it
-      if (textIndentPx > 4) {
-        if (
-          firstChild &&
-          firstChild.tagName === "SPAN" &&
-          !(firstChild.textContent || "").replace(/[\s\u00A0]+/g, "") &&
-          firstChild.style &&
-          (firstChild.style.width || firstChild.style.marginLeft || firstChild.style.paddingLeft)
-        ) {
-          firstChild.remove();
-        }
-        const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT, null);
-        const firstText = walker.nextNode();
-        if (firstText && firstText.nodeValue) {
-          firstText.nodeValue = firstText.nodeValue.replace(/^[\u00A0 ]+/, "");
-        }
-        return;
+      if (i > 0 && isPageNumMarker && pageBuckets[pageBuckets.length - 1].length > 0) {
+        pageBuckets.push([child]);
+        currentHeight = childTotalH;
+        continue;
       }
 
-      // Case B: Left/justified body paragraph using a leading tab-spacer or 4+ spaces instead of standard 0.5in text-indent
-      if (textIndentPx === 0) {
-        if (
-          firstChild &&
-          firstChild.tagName === "SPAN" &&
-          !(firstChild.textContent || "").replace(/[\s\u00A0]+/g, "") &&
-          firstChild.style &&
-          firstChild.style.width
-        ) {
-          const tabWidth = parseFloat(firstChild.style.width) || 0;
-          if (tabWidth >= 18 && tabWidth <= 84) {
-            firstChild.remove();
-            p.style.textIndent = "0.5in";
-            return;
-          }
-        }
-
-        const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT, null);
-        const firstText = walker.nextNode();
-        if (firstText && firstText.nodeValue && /^[\u00A0 ]{4,}\S/.test(firstText.nodeValue)) {
-          firstText.nodeValue = firstText.nodeValue.replace(/^[\u00A0 ]+/, "");
-          p.style.textIndent = "0.5in";
-        }
-      }
-    });
-  }
-
-  function tagWordSectionAnchors() {
-    // Match rendered Word headings to our extracted Word Heading 1/2 section titles
-    const headingEls = Array.from(
-      el.wordRenderHost.querySelectorAll("section.docx h1, section.docx h2, section.docx [class*='heading' i]")
-    );
-    const allBlockEls = Array.from(
-      el.wordRenderHost.querySelectorAll("section.docx p, section.docx h1, section.docx h2, section.docx h3, section.docx h4")
-    );
-
-    const normalize = (s) => s.replace(/\s+/g, " ").trim().toLowerCase();
-    let headingSearchIdx = 0;
-    let blockSearchIdx = 0;
-
-    state.sections.forEach((sec, secIdx) => {
-      if (secIdx === 0 && sec.id === "section-overview") {
-        const firstPage = el.wordRenderHost.querySelector("section.docx");
-        if (firstPage) firstPage.dataset.w2rSectionIdx = "0";
-        return;
-      }
-
-      const targetNorm = normalize(sec.title);
-      if (!targetNorm) return;
-
-      // Prefer matching actual Word heading-styled elements first
-      let matched = false;
-      for (let i = headingSearchIdx; i < headingEls.length; i++) {
-        const candText = normalize(headingEls[i].textContent || "");
-        if (candText === targetNorm) {
-          headingEls[i].dataset.w2rSectionIdx = String(secIdx);
-          headingSearchIdx = i + 1;
-          matched = true;
-          break;
-        }
-      }
-
-      // Fallback to exact text match across block elements
-      if (!matched) {
-        for (let i = blockSearchIdx; i < allBlockEls.length; i++) {
-          const candText = normalize(allBlockEls[i].textContent || "");
-          if (candText === targetNorm) {
-            allBlockEls[i].dataset.w2rSectionIdx = String(secIdx);
-            blockSearchIdx = i + 1;
-            break;
-          }
-        }
-      }
-    });
-  }
-
-  function applyWordCanvasZoom() {
-    const zoomPref = String(state.prefs.wordZoom || "fit");
-    const firstPage = el.wordRenderHost.querySelector("section.docx");
-
-    // Reset transform first to measure natural page width
-    el.wordRenderHost.style.transform = "";
-    el.wordRenderHost.style.width = "";
-    el.wordCanvasViewport.style.height = "";
-
-    if (!firstPage) return;
-
-    const naturalWidth = firstPage.offsetWidth || 816;
-    const availableWidth = Math.max(280, el.wordCanvasViewport.clientWidth - 24);
-
-    let scale = 1;
-    if (zoomPref === "fit") {
-      scale = availableWidth < naturalWidth ? availableWidth / naturalWidth : 1;
-      el.wordZoomIndicator.textContent = scale < 0.99 ? `Fit (${Math.round(scale * 100)}%)` : "100% Fit";
-    } else {
-      scale = parseFloat(zoomPref) || 1;
-      el.wordZoomIndicator.textContent = `${Math.round(scale * 100)}%`;
-    }
-
-    if (scale !== 1) {
-      el.wordRenderHost.style.width = `${naturalWidth}px`;
-      el.wordRenderHost.style.transform = `scale(${scale})`;
-      requestAnimationFrame(() => {
-        const rect = el.wordRenderHost.getBoundingClientRect();
-        if (rect.height > 0) {
-          el.wordCanvasViewport.style.minHeight = `${Math.ceil(rect.height + 40)}px`;
-        }
-      });
-    } else {
-      el.wordCanvasViewport.style.minHeight = "";
-    }
-  }
-
-  /* ---------------------------------------------------------
-     Rendering Sections, Pills & TOC
-     --------------------------------------------------------- */
-  function renderNavigationAndDocument() {
-    const totalWords = state.sections.reduce((acc, s) => acc + s.words, 0);
-    const totalMins = Math.max(1, Math.round(totalWords / 200));
-
-    el.metaSectionCount.textContent = `${state.sections.length} section${state.sections.length === 1 ? "" : "s"}`;
-    el.metaWordCount.textContent = `${totalWords.toLocaleString()} words`;
-    el.metaReadTime.textContent = `~${totalMins} min read`;
-    el.tocSummaryText.textContent = `${state.sections.length} sections • ${totalWords.toLocaleString()} words`;
-
-    el.sectionPillsTrack.innerHTML = "";
-    state.sections.forEach((sec, idx) => {
-      const pill = document.createElement("button");
-      pill.type = "button";
-      pill.className = "sec-pill" + (idx === state.activeSectionIndex ? " active" : "");
-      pill.dataset.index = String(idx);
-      pill.textContent = `${idx + 1}. ${sec.title}`;
-      pill.addEventListener("click", () => navigateToSection(idx));
-      el.sectionPillsTrack.appendChild(pill);
-    });
-
-    renderTocList(el.tocFilterInput.value);
-    populateNoteSectionOptions();
-    renderNotesList();
-    renderSectionsBody();
-  }
-
-  function renderTocList(filterText = "") {
-    const q = filterText.trim().toLowerCase();
-    el.tocList.innerHTML = "";
-
-    const filtered = state.sections.filter((sec) =>
-      !q || sec.title.toLowerCase().includes(q)
-    );
-
-    if (filtered.length === 0) {
-      el.tocList.innerHTML = `<div style="padding:1rem;color:var(--text-muted);font-size:0.85rem;">No matching sections.</div>`;
-      return;
-    }
-
-    filtered.forEach((sec) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "toc-item" + (sec.index === state.activeSectionIndex ? " active" : "");
-      btn.innerHTML = `
-        <span class="toc-item-title">${sec.index + 1}. ${escapeHtml(sec.title)}</span>
-        <span class="toc-item-meta">${sec.readMinutes}m</span>
-      `;
-      btn.addEventListener("click", () => {
-        closeAllDrawers();
-        navigateToSection(sec.index);
-      });
-      el.tocList.appendChild(btn);
-    });
-  }
-
-  function renderSectionsBody() {
-    if (state.observer) {
-      state.observer.disconnect();
-      state.observer = null;
-    }
-
-    el.sectionsMount.innerHTML = "";
-    const effectiveLayout = getEffectiveLayout();
-    const isFocusMode = effectiveLayout === "mobile" && state.prefs.viewMode === "focus";
-
-    const sectionsToRender = isFocusMode
-      ? [state.sections[state.activeSectionIndex]].filter(Boolean)
-      : state.sections;
-
-    sectionsToRender.forEach((sec) => {
-      const sectionEl = document.createElement("section");
-      sectionEl.className = "paper-section";
-      sectionEl.id = sec.id;
-      sectionEl.dataset.index = String(sec.index);
-
-      sectionEl.innerHTML = `
-        <div class="section-header-bar">
-          <div>
-            <div class="section-kicker">Section ${sec.index + 1} of ${state.sections.length}</div>
-            <h2 class="section-heading">${escapeHtml(sec.title)}</h2>
-          </div>
-          <span class="section-read-meta">${sec.words.toLocaleString()} words • ${sec.readMinutes} min</span>
-        </div>
-        <div class="section-body ${sec.isReferences ? "is-references" : ""}">
-          ${sec.html}
-        </div>
-      `;
-
-      el.sectionsMount.appendChild(sectionEl);
-    });
-
-    if (effectiveLayout === "word") {
-      el.focusNavBar.classList.add("hidden");
-      setupWordScrollObserver();
-    } else if (isFocusMode) {
-      el.focusNavBar.classList.remove("hidden");
-      updateFocusPaginationButtons();
-    } else {
-      el.focusNavBar.classList.add("hidden");
-      setupScrollObserver();
-    }
-
-    setActiveSectionUI(state.activeSectionIndex, false);
-  }
-
-  function updateFocusPaginationButtons() {
-    const idx = state.activeSectionIndex;
-    const prevSec = state.sections[idx - 1];
-    const nextSec = state.sections[idx + 1];
-
-    el.focusPrevBtn.disabled = !prevSec;
-    el.focusPrevLabel.textContent = prevSec ? `${idx}. ${prevSec.title}` : "Start of paper";
-
-    el.focusNextBtn.disabled = !nextSec;
-    el.focusNextLabel.textContent = nextSec ? `${idx + 2}. ${nextSec.title}` : "End of paper";
-  }
-
-  function navigateToSection(index) {
-    if (index < 0 || index >= state.sections.length) return;
-    state.activeSectionIndex = index;
-
-    const effectiveLayout = getEffectiveLayout();
-
-    if (effectiveLayout === "word") {
-      setActiveSectionUI(index, true);
-      const anchor = el.wordRenderHost.querySelector(`[data-w2r-section-idx="${index}"]`);
-      if (anchor) {
-        anchor.scrollIntoView({ behavior: "smooth", block: "start" });
-      } else {
-        const pages = el.wordRenderHost.querySelectorAll("section.docx");
-        if (pages.length > 0 && state.sections.length > 1) {
-          const approxPageIdx = Math.min(
-            pages.length - 1,
-            Math.floor((index / state.sections.length) * pages.length)
+      if (
+        currentHeight + childTotalH > usableHeight &&
+        pageBuckets[pageBuckets.length - 1].length > 0
+      ) {
+        if (child.tagName === "TABLE") {
+          const tableSlices = splitTableAcrossPages(
+            child,
+            usableHeight - currentHeight,
+            usableHeight
           );
-          pages[approxPageIdx].scrollIntoView({ behavior: "smooth", block: "start" });
-        }
-      }
-      return;
-    }
-
-    if (state.prefs.viewMode === "focus") {
-      renderSectionsBody();
-      if (el.searchInput.value.trim()) {
-        runSearch(el.searchInput.value.trim(), false);
-      }
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    } else {
-      setActiveSectionUI(index, true);
-      const target = document.getElementById(state.sections[index].id);
-      if (target) {
-        target.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
-    }
-  }
-
-  function setActiveSectionUI(index, scrollPillIntoView = true) {
-    state.activeSectionIndex = index;
-
-    el.sectionPillsTrack.querySelectorAll(".sec-pill").forEach((pill) => {
-      const isMatch = Number(pill.dataset.index) === index;
-      pill.classList.toggle("active", isMatch);
-      if (isMatch && scrollPillIntoView) {
-        pill.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
-      }
-    });
-
-    el.tocList.querySelectorAll(".toc-item").forEach((item, idx) => {
-      item.classList.toggle("active", idx === index);
-    });
-
-    if (state.notesScopeFilter === "current") {
-      renderNotesList();
-    }
-  }
-
-  function setupScrollObserver() {
-    const sectionEls = el.sectionsMount.querySelectorAll(".paper-section");
-    if (!sectionEls.length || !("IntersectionObserver" in window)) return;
-
-    state.observer = new IntersectionObserver(
-      (entries) => {
-        const visible = entries
-          .filter((e) => e.isIntersecting)
-          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-
-        if (visible.length > 0) {
-          const idx = Number(visible[0].target.dataset.index);
-          if (!Number.isNaN(idx) && idx !== state.activeSectionIndex) {
-            setActiveSectionUI(idx, true);
-          }
-        }
-      },
-      {
-        rootMargin: "-115px 0px -65% 0px",
-        threshold: 0
-      }
-    );
-
-    sectionEls.forEach((sec) => state.observer.observe(sec));
-  }
-
-  function setupWordScrollObserver() {
-    if (state.observer) {
-      state.observer.disconnect();
-      state.observer = null;
-    }
-    const anchors = el.wordRenderHost.querySelectorAll("[data-w2r-section-idx]");
-    if (!anchors.length || !("IntersectionObserver" in window)) return;
-
-    state.observer = new IntersectionObserver(
-      (entries) => {
-        const visible = entries
-          .filter((e) => e.isIntersecting)
-          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-
-        if (visible.length > 0) {
-          const idx = Number(visible[0].target.dataset.w2rSectionIdx);
-          if (!Number.isNaN(idx) && idx !== state.activeSectionIndex) {
-            setActiveSectionUI(idx, true);
-          }
-        }
-      },
-      {
-        rootMargin: "-115px 0px -65% 0px",
-        threshold: 0
-      }
-    );
-
-    anchors.forEach((a) => state.observer.observe(a));
-  }
-
-  /* ---------------------------------------------------------
-     In-Document Live Keyword Search (Works in Both Modes)
-     --------------------------------------------------------- */
-  function clearSearchHighlights() {
-    document.querySelectorAll("mark.search-hit").forEach((mark) => {
-      const parent = mark.parentNode;
-      parent.replaceChild(document.createTextNode(mark.textContent), mark);
-      parent.normalize();
-    });
-    state.searchMatches = [];
-    state.currentMatchIdx = -1;
-    el.searchCount.textContent = "0 / 0";
-  }
-
-  function runSearch(query, jumpToFirst = true) {
-    clearSearchHighlights();
-    if (!query) return;
-
-    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const regex = new RegExp(`(${escaped})`, "gi");
-
-    const effectiveLayout = getEffectiveLayout();
-    const roots = effectiveLayout === "word"
-      ? [el.wordRenderHost]
-      : Array.from(el.sectionsMount.querySelectorAll(".section-body"));
-
-    roots.forEach((root) => {
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-      const textNodes = [];
-      let node;
-      while ((node = walker.nextNode())) {
-        if (node.parentElement && (node.parentElement.tagName === "STYLE" || node.parentElement.tagName === "SCRIPT")) {
-          continue;
-        }
-        if (node.nodeValue && regex.test(node.nodeValue)) {
-          textNodes.push(node);
-        }
-        regex.lastIndex = 0;
-      }
-
-      textNodes.forEach((tNode) => {
-        const frag = document.createDocumentFragment();
-        const parts = tNode.nodeValue.split(regex);
-        parts.forEach((part) => {
-          if (!part) return;
-          if (part.toLowerCase() === query.toLowerCase()) {
-            const mark = document.createElement("mark");
-            mark.className = "search-hit";
-            mark.textContent = part;
-            frag.appendChild(mark);
-            state.searchMatches.push(mark);
-          } else {
-            frag.appendChild(document.createTextNode(part));
-          }
-        });
-        tNode.parentNode.replaceChild(frag, tNode);
-      });
-    });
-
-    if (state.searchMatches.length > 0) {
-      if (jumpToFirst) {
-        focusSearchMatch(0);
-      } else {
-        el.searchCount.textContent = `1 / ${state.searchMatches.length}`;
-      }
-    } else {
-      el.searchCount.textContent = "0 / 0";
-    }
-  }
-
-  function focusSearchMatch(idx) {
-    if (state.searchMatches.length === 0) return;
-    state.searchMatches.forEach((m) => m.classList.remove("current-hit"));
-
-    const wrappedIdx = (idx + state.searchMatches.length) % state.searchMatches.length;
-    state.currentMatchIdx = wrappedIdx;
-
-    const activeMark = state.searchMatches[wrappedIdx];
-    activeMark.classList.add("current-hit");
-    activeMark.scrollIntoView({ behavior: "smooth", block: "center" });
-    el.searchCount.textContent = `${wrappedIdx + 1} / ${state.searchMatches.length}`;
-  }
-
-  /* ---------------------------------------------------------
-     Format Mode Switching Handler
-     --------------------------------------------------------- */
-  async function setFormatMode(newMode) {
-    state.prefs.formatMode = newMode;
-    saveJson(STORAGE_KEYS.prefs, state.prefs);
-    applyPreferences();
-
-    if (getEffectiveLayout() === "word") {
-      await ensureWordFormatRendered();
-    } else {
-      renderSectionsBody();
-    }
-
-    if (el.searchInput.value.trim()) {
-      runSearch(el.searchInput.value.trim(), false);
-    }
-  }
-
-  /* ---------------------------------------------------------
-     Local .docx File Handling
-     --------------------------------------------------------- */
-  async function handleLocalFileUpload(file) {
-    if (!file) return;
-    try {
-      state.isLocalFile = true;
-      el.sourceBadge.textContent = "Local File";
-      setSyncStatus("syncing", `Reading ${file.name}...`);
-      const buffer = await file.arrayBuffer();
-      await processDocxBuffer(buffer);
-      setSyncStatus("live", `Local: ${file.name}`);
-      closeAllDrawers();
-    } catch (err) {
-      setSyncStatus("error", "Local parse failed");
-      alert("Could not parse the selected .docx file: " + err.message);
-    }
-  }
-
-  /* ---------------------------------------------------------
-     Utility
-     --------------------------------------------------------- */
-  function escapeHtml(str) {
-    return String(str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
-  /* ---------------------------------------------------------
-     Collaborative Shared Notes (Netlify Blobs Database)
-     --------------------------------------------------------- */
-  function getCurrentNoteAuthor() {
-    const raw = (el.noteAuthorInput && el.noteAuthorInput.value ? el.noteAuthorInput.value : "").trim();
-    return raw || "Anonymous";
-  }
-
-  function loadSavedNoteAuthor() {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEYS.noteAuthor) || "";
-      if (el.noteAuthorInput) el.noteAuthorInput.value = saved;
-    } catch {
-      // Ignore storage error
-    }
-  }
-
-  function persistNoteAuthor(val) {
-    try {
-      localStorage.setItem(STORAGE_KEYS.noteAuthor, val.trim());
-    } catch {
-      // Ignore storage error
-    }
-  }
-
-  function setNotesDbStatus(mode, label) {
-    state.notesStorageMode = mode;
-    if (el.notesDbStatusDot) {
-      el.notesDbStatusDot.className = "status-dot " + (mode === "netlify" ? "live" : mode === "connecting" ? "syncing" : "error");
-    }
-    if (el.notesDbStatusText) {
-      el.notesDbStatusText.textContent = label;
-    }
-  }
-
-  function updateNotesBadge() {
-    if (!el.notesCountBadge) return;
-    const count = state.notes.length;
-    el.notesCountBadge.textContent = count > 99 ? "99+" : String(count);
-    el.notesCountBadge.classList.toggle("hidden", count === 0);
-  }
-
-  function buildSectionSelectHtml(selectedId = "general") {
-    const options = [
-      `<option value="general"${selectedId === "general" ? " selected" : ""}>General / Whole Paper</option>`
-    ];
-    state.sections.forEach((sec, idx) => {
-      const isSel = sec.id === selectedId ? " selected" : "";
-      options.push(
-        `<option value="${escapeHtml(sec.id)}"${isSel}>${idx + 1}. ${escapeHtml(sec.title)}</option>`
-      );
-    });
-    return options.join("");
-  }
-
-  function populateNoteSectionOptions() {
-    if (!el.noteSectionSelect) return;
-    const prevVal = el.noteSectionSelect.value || "general";
-    el.noteSectionSelect.innerHTML = buildSectionSelectHtml(prevVal);
-  }
-
-  function resolveSectionTitleById(sectionId) {
-    if (!sectionId || sectionId === "general") return "General / Whole Paper";
-    const found = state.sections.find((s) => s.id === sectionId);
-    return found ? `${found.index + 1}. ${found.title}` : "General / Whole Paper";
-  }
-
-  function loadFallbackNotes() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEYS.notesFallback);
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  }
-
-  function saveFallbackNotes(notes) {
-    try {
-      localStorage.setItem(STORAGE_KEYS.notesFallback, JSON.stringify(notes));
-    } catch {
-      // Ignore storage error
-    }
-  }
-
-  async function requestNotesApi(method, payload = null, queryStr = "") {
-    let lastError = null;
-    for (const baseUrl of NOTES_API_URLS) {
-      try {
-        const url = queryStr ? `${baseUrl}${queryStr}` : baseUrl;
-        const init = {
-          method,
-          cache: "no-store",
-          headers: { Accept: "application/json" }
-        };
-        if (payload !== null) {
-          init.headers["Content-Type"] = "application/json";
-          init.body = JSON.stringify(payload);
-        }
-        const res = await fetch(url, init);
-        const contentType = (res.headers.get("content-type") || "").toLowerCase();
-        if (!contentType.includes("application/json")) {
-          lastError = new Error(`Endpoint ${baseUrl} did not return JSON (HTTP ${res.status}).`);
-          continue;
-        }
-        const data = await res.json();
-        if (!res.ok || !data.ok) {
-          throw new Error(data.error || `Notes API error (${res.status})`);
-        }
-        return data;
-      } catch (err) {
-        lastError = err;
-      }
-    }
-    throw lastError || new Error("Unable to reach Netlify Notes database.");
-  }
-
-  async function fetchSharedNotes() {
-    if (el.refreshNotesIcon) el.refreshNotesIcon.classList.add("spin");
-    if (state.notesStorageMode === "connecting") {
-      setNotesDbStatus("connecting", "Connecting...");
-    }
-
-    try {
-      const data = await requestNotesApi("GET");
-      state.notes = Array.isArray(data.notes) ? data.notes : [];
-      setNotesDbStatus("netlify", "Netlify DB • Live");
-    } catch {
-      // Graceful fallback when running locally without Netlify Functions
-      state.notes = loadFallbackNotes();
-      setNotesDbStatus("local", "Local Preview Mode");
-    } finally {
-      if (el.refreshNotesIcon) el.refreshNotesIcon.classList.remove("spin");
-      updateNotesBadge();
-      renderNotesList();
-    }
-  }
-
-  async function createSharedNote({ title, content, sectionId, sectionTitle, author }) {
-    if (state.notesStorageMode !== "local") {
-      try {
-        const data = await requestNotesApi("POST", {
-          title,
-          content,
-          sectionId,
-          sectionTitle,
-          author
-        });
-        state.notes = Array.isArray(data.notes) ? data.notes : state.notes;
-        setNotesDbStatus("netlify", "Netlify DB • Live");
-        updateNotesBadge();
-        renderNotesList();
-        return;
-      } catch (err) {
-        if (state.notesStorageMode === "netlify") {
-          throw err;
-        }
-        setNotesDbStatus("local", "Local Preview Mode");
-      }
-    }
-
-    const newNote = {
-      id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-      title,
-      content,
-      sectionId,
-      sectionTitle,
-      author,
-      createdAt: new Date().toISOString(),
-      updatedAt: null,
-      updatedBy: null
-    };
-    state.notes = [newNote, ...state.notes];
-    saveFallbackNotes(state.notes);
-    updateNotesBadge();
-    renderNotesList();
-  }
-
-  async function updateSharedNote({ id, title, content, sectionId, sectionTitle, editor }) {
-    if (state.notesStorageMode !== "local") {
-      try {
-        const data = await requestNotesApi("PUT", {
-          id,
-          title,
-          content,
-          sectionId,
-          sectionTitle,
-          editor
-        });
-        state.notes = Array.isArray(data.notes) ? data.notes : state.notes;
-        setNotesDbStatus("netlify", "Netlify DB • Live");
-        updateNotesBadge();
-        renderNotesList();
-        return;
-      } catch (err) {
-        if (state.notesStorageMode === "netlify") {
-          throw err;
-        }
-        setNotesDbStatus("local", "Local Preview Mode");
-      }
-    }
-
-    state.notes = state.notes.map((n) =>
-      n.id === id
-        ? {
-            ...n,
-            title,
-            content,
-            sectionId,
-            sectionTitle,
-            updatedAt: new Date().toISOString(),
-            updatedBy: editor
-          }
-        : n
-    );
-    saveFallbackNotes(state.notes);
-    updateNotesBadge();
-    renderNotesList();
-  }
-
-  async function deleteSharedNote(id) {
-    if (state.notesStorageMode !== "local") {
-      try {
-        const data = await requestNotesApi("DELETE", { id }, `?id=${encodeURIComponent(id)}`);
-        state.notes = Array.isArray(data.notes) ? data.notes : state.notes.filter((n) => n.id !== id);
-        setNotesDbStatus("netlify", "Netlify DB • Live");
-        updateNotesBadge();
-        renderNotesList();
-        return;
-      } catch (err) {
-        if (state.notesStorageMode === "netlify") {
-          throw err;
-        }
-        setNotesDbStatus("local", "Local Preview Mode");
-      }
-    }
-
-    state.notes = state.notes.filter((n) => n.id !== id);
-    saveFallbackNotes(state.notes);
-    updateNotesBadge();
-    renderNotesList();
-  }
-
-  function renderNotesList() {
-    if (!el.notesList) return;
-
-    const query = state.notesSearchQuery.trim().toLowerCase();
-    const activeSec = state.sections[state.activeSectionIndex];
-
-    const filtered = state.notes.filter((note) => {
-      if (state.notesScopeFilter === "current" && activeSec) {
-        if (note.sectionId !== activeSec.id) return false;
-      }
-      if (!query) return true;
-      const haystack = [note.title, note.content, note.author, note.updatedBy, note.sectionTitle]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(query);
-    });
-
-    if (filtered.length === 0) {
-      const msg =
-        state.notes.length === 0
-          ? "No notes yet. Add the first note above to share feedback or revision reminders with everyone."
-          : "No notes match the current filter.";
-      el.notesList.innerHTML = `<div class="notes-empty-state">${escapeHtml(msg)}</div>`;
-      return;
-    }
-
-    el.notesList.innerHTML = "";
-
-    filtered.forEach((note) => {
-      const card = document.createElement("article");
-      card.className = "note-card";
-      card.dataset.noteId = note.id;
-
-      // Inline Edit Mode
-      if (state.editingNoteId === note.id) {
-        card.innerHTML = `
-          <form class="note-edit-form" data-edit-id="${escapeHtml(note.id)}">
-            <select class="edit-section-select" aria-label="Section tag">
-              ${buildSectionSelectHtml(note.sectionId || "general")}
-            </select>
-            <input type="text" class="edit-title-input" maxlength="160" placeholder="Note title (optional)..." value="${escapeHtml(note.title || "")}" />
-            <textarea class="edit-content-input" rows="4" maxlength="8000" required>${escapeHtml(note.content || "")}</textarea>
-            <div class="note-edit-actions">
-              <button type="button" class="btn-ghost cancel-edit-btn">Cancel</button>
-              <button type="submit" class="btn-primary save-edit-btn">Save Changes</button>
-            </div>
-          </form>
-        `;
-
-        const editForm = card.querySelector(".note-edit-form");
-        const cancelBtn = card.querySelector(".cancel-edit-btn");
-        const saveBtn = card.querySelector(".save-edit-btn");
-
-        cancelBtn.addEventListener("click", () => {
-          state.editingNoteId = null;
-          renderNotesList();
-        });
-
-        editForm.addEventListener("submit", async (e) => {
-          e.preventDefault();
-          const newSectionId = editForm.querySelector(".edit-section-select").value || "general";
-          const newSectionTitle = resolveSectionTitleById(newSectionId);
-          const newTitle = editForm.querySelector(".edit-title-input").value.trim();
-          const newContent = editForm.querySelector(".edit-content-input").value.trim();
-          if (!newContent) return;
-
-          saveBtn.disabled = true;
-          saveBtn.textContent = "Saving...";
-          try {
-            await updateSharedNote({
-              id: note.id,
-              title: newTitle,
-              content: newContent,
-              sectionId: newSectionId,
-              sectionTitle: newSectionTitle,
-              editor: getCurrentNoteAuthor()
-            });
-            state.editingNoteId = null;
-            renderNotesList();
-          } catch (err) {
-            alert("Could not save note edits: " + err.message);
-            saveBtn.disabled = false;
-            saveBtn.textContent = "Save Changes";
-          }
-        });
-
-        el.notesList.appendChild(card);
-        return;
-      }
-
-      // Standard Read View
-      const isGeneral = !note.sectionId || note.sectionId === "general";
-      const createdRel = formatRelativeTime(note.createdAt) || "just now";
-      const updatedRel = note.updatedAt ? formatRelativeTime(note.updatedAt) || "just now" : "";
-      const isConfirmingDelete = state.confirmDeleteNoteId === note.id;
-
-      card.innerHTML = `
-        <div class="note-card-top">
-          <button type="button" class="note-section-tag ${isGeneral ? "is-general" : ""}" data-jump-section="${escapeHtml(note.sectionId || "general")}" title="${isGeneral ? "General note" : "Jump to section in paper"}">
-            ${escapeHtml(note.sectionTitle || "General / Whole Paper")}
-          </button>
-          <div class="note-card-actions">
-            <button type="button" class="note-action-btn edit-note-btn">Edit</button>
-            <button type="button" class="note-action-btn danger delete-note-btn ${isConfirmingDelete ? "confirming" : ""}">
-              ${isConfirmingDelete ? "Confirm?" : "Delete"}
-            </button>
-          </div>
-        </div>
-        ${note.title ? `<h4 class="note-card-title">${escapeHtml(note.title)}</h4>` : ""}
-        <p class="note-card-content">${escapeHtml(note.content || "")}</p>
-        <div class="note-card-meta">
-          <span class="note-card-author">${escapeHtml(note.author || "Anonymous")}</span>
-          <span>• ${escapeHtml(createdRel)}</span>
-          ${
-            note.updatedAt
-              ? `<span class="note-edited-tag">• edited by ${escapeHtml(note.updatedBy || "Anonymous")} (${escapeHtml(updatedRel)})</span>`
-              : ""
-          }
-        </div>
-      `;
-
-      // Jump to tagged section in the paper
-      const tagBtn = card.querySelector(".note-section-tag");
-      if (!isGeneral && tagBtn) {
-        tagBtn.addEventListener("click", () => {
-          const targetIdx = state.sections.findIndex((s) => s.id === note.sectionId);
-          if (targetIdx !== -1) {
-            closeAllDrawers();
-            navigateToSection(targetIdx);
-          }
-        });
-      }
-
-      // Edit Note button
-      card.querySelector(".edit-note-btn").addEventListener("click", () => {
-        state.confirmDeleteNoteId = null;
-        state.editingNoteId = note.id;
-        renderNotesList();
-      });
-
-      // Delete Note button (two-step confirm)
-      card.querySelector(".delete-note-btn").addEventListener("click", async (e) => {
-        const btn = e.currentTarget;
-        if (state.confirmDeleteNoteId !== note.id) {
-          state.confirmDeleteNoteId = note.id;
-          renderNotesList();
-          return;
-        }
-        btn.disabled = true;
-        btn.textContent = "Deleting...";
-        try {
-          state.confirmDeleteNoteId = null;
-          await deleteSharedNote(note.id);
-        } catch (err) {
-          alert("Could not delete note: " + err.message);
-          renderNotesList();
-        }
-      });
-
-      el.notesList.appendChild(card);
-    });
-  }
-
-  /* ---------------------------------------------------------
-     Event Bindings
-     --------------------------------------------------------- */
-  function bindEvents() {
-    el.refreshBtn.addEventListener("click", () => syncFromGitHub());
-    el.retryFetchBtn.addEventListener("click", () => syncFromGitHub());
-    el.syncStatusBtn.addEventListener("click", () => openDrawer(el.settingsDrawer));
-
-    // Drawers
-    el.openTocBtn.addEventListener("click", () => openDrawer(el.tocDrawer));
-    el.closeTocBtn.addEventListener("click", closeAllDrawers);
-    el.openSettingsBtn.addEventListener("click", () => openDrawer(el.settingsDrawer));
-    el.errorOpenSettingsBtn.addEventListener("click", () => openDrawer(el.settingsDrawer));
-    el.closeSettingsBtn.addEventListener("click", closeAllDrawers);
-    el.drawerBackdrop.addEventListener("click", closeAllDrawers);
-
-    // Shared Notes Drawer & CRUD Controls
-    if (el.openNotesBtn) {
-      el.openNotesBtn.addEventListener("click", () => {
-        openDrawer(el.notesDrawer);
-        el.openNotesBtn.classList.add("active");
-        fetchSharedNotes();
-      });
-    }
-    if (el.closeNotesBtn) {
-      el.closeNotesBtn.addEventListener("click", closeAllDrawers);
-    }
-    if (el.refreshNotesBtn) {
-      el.refreshNotesBtn.addEventListener("click", () => fetchSharedNotes());
-    }
-    if (el.noteAuthorInput) {
-      el.noteAuthorInput.addEventListener("input", (e) => persistNoteAuthor(e.target.value));
-    }
-    if (el.noteForm) {
-      el.noteForm.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const content = el.noteContentInput.value.trim();
-        if (!content) return;
-
-        const sectionId = el.noteSectionSelect.value || "general";
-        const sectionTitle = resolveSectionTitleById(sectionId);
-        const title = el.noteTitleInput.value.trim();
-        const author = getCurrentNoteAuthor();
-
-        el.submitNoteBtn.disabled = true;
-        el.submitNoteBtn.textContent = "Posting...";
-        el.noteComposerStatus.textContent = "Saving to Netlify DB...";
-
-        try {
-          await createSharedNote({ title, content, sectionId, sectionTitle, author });
-          el.noteTitleInput.value = "";
-          el.noteContentInput.value = "";
-          el.noteComposerStatus.textContent = "Saved!";
-          setTimeout(() => {
-            if (el.noteComposerStatus) {
-              el.noteComposerStatus.textContent = "Shared with all readers";
+          if (tableSlices && tableSlices.length > 1) {
+            pageBuckets[pageBuckets.length - 1].push(tableSlices[0].tableEl);
+            for (let s = 1; s < tableSlices.length; s++) {
+              pageBuckets.push([tableSlices[s].tableEl]);
+              currentHeight = tableSlices[s].height;
             }
-          }, 2000);
-        } catch (err) {
-          el.noteComposerStatus.textContent = "Failed to save note";
-          alert("Could not post note: " + err.message);
-        } finally {
-          el.submitNoteBtn.disabled = false;
-          el.submitNoteBtn.textContent = "Post Note";
+            continue;
+          }
         }
-      });
-    }
-    if (el.notesSearchInput) {
-      el.notesSearchInput.addEventListener("input", (e) => {
-        state.notesSearchQuery = e.target.value;
-        renderNotesList();
-      });
-    }
-    if (el.notesScopeSwitch) {
-      el.notesScopeSwitch.addEventListener("click", (e) => {
-        const btn = e.target.closest(".mode-btn");
-        if (!btn) return;
-        state.notesScopeFilter = btn.dataset.scope || "all";
-        el.notesScopeSwitch.querySelectorAll(".mode-btn").forEach((b) => {
-          b.classList.toggle("active", b.dataset.scope === state.notesScopeFilter);
-        });
-        renderNotesList();
-      });
-    }
 
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        closeAllDrawers();
-        if (!el.searchBarContainer.classList.contains("hidden")) {
-          el.searchBarContainer.classList.add("hidden");
-          el.toggleSearchBtn.classList.remove("active");
-          clearSearchHighlights();
-        }
-      }
-    });
-
-    // TOC Filter
-    el.tocFilterInput.addEventListener("input", (e) => renderTocList(e.target.value));
-
-    // Search Controls
-    el.toggleSearchBtn.addEventListener("click", () => {
-      const willOpen = el.searchBarContainer.classList.contains("hidden");
-      el.searchBarContainer.classList.toggle("hidden", !willOpen);
-      el.toggleSearchBtn.classList.toggle("active", willOpen);
-      if (willOpen) {
-        el.searchInput.focus();
+        pageBuckets.push([child]);
+        currentHeight = childTotalH;
       } else {
-        clearSearchHighlights();
+        pageBuckets[pageBuckets.length - 1].push(child);
+        currentHeight += childTotalH;
       }
+    }
+
+    if (pageBuckets.length <= 1) {
+      plans.push({ sec, targetPageHeight, split: false });
+      return;
+    }
+
+    plans.push({ sec, targetPageHeight, split: true, headerEl, footerEl, articleEl, pageBuckets });
+  });
+
+  // Write phase: apply the measured plans without any layout reads in between.
+  plans.forEach((plan) => {
+    const { sec, targetPageHeight } = plan;
+    if (!plan.split) {
+      sec.style.height = `${targetPageHeight}px`;
+      return;
+    }
+
+    const { headerEl, footerEl, articleEl, pageBuckets } = plan;
+    const fragment = document.createDocumentFragment();
+    pageBuckets.forEach((bucketNodes) => {
+      const newSec = sec.cloneNode(false);
+      newSec.style.height = `${targetPageHeight}px`;
+      newSec.style.minHeight = `${targetPageHeight}px`;
+
+      if (headerEl) newSec.appendChild(headerEl.cloneNode(true));
+
+      if (articleEl !== sec) {
+        const newArticle = articleEl.cloneNode(false);
+        bucketNodes.forEach((node) => newArticle.appendChild(node));
+        newSec.appendChild(newArticle);
+      } else {
+        bucketNodes.forEach((node) => newSec.appendChild(node));
+      }
+
+      if (footerEl) newSec.appendChild(footerEl.cloneNode(true));
+      fragment.appendChild(newSec);
     });
 
-    el.closeSearchBtn.addEventListener("click", () => {
-      el.searchBarContainer.classList.add("hidden");
-      el.toggleSearchBtn.classList.remove("active");
-      clearSearchHighlights();
-    });
+    sec.replaceWith(fragment);
+  });
 
-    el.searchInput.addEventListener("input", (e) => runSearch(e.target.value.trim(), true));
-    el.prevMatchBtn.addEventListener("click", () => focusSearchMatch(state.currentMatchIdx - 1));
-    el.nextMatchBtn.addEventListener("click", () => focusSearchMatch(state.currentMatchIdx + 1));
+  // Sync / fallback page numbers & enable content-visibility on finalized pages
+  const allPages = Array.from(wrapper.querySelectorAll(":scope > section.docx"));
+  const totalPages = allPages.length;
 
-    // Format Mode Switchers (Banner + Settings Drawer)
-    el.formatModeSwitch.addEventListener("click", (e) => {
-      const btn = e.target.closest(".mode-btn");
-      if (!btn) return;
-      setFormatMode(btn.dataset.formatVal);
-    });
-
-    el.settingsFormatSelector.addEventListener("click", (e) => {
-      const btn = e.target.closest(".seg-btn");
-      if (!btn) return;
-      setFormatMode(btn.dataset.formatVal);
-    });
-
-    // Word Format Zoom Controls
-    el.wordZoomControls.addEventListener("click", (e) => {
-      const btn = e.target.closest(".mode-btn");
-      if (!btn) return;
-      state.prefs.wordZoom = btn.dataset.zoomVal;
-      saveJson(STORAGE_KEYS.prefs, state.prefs);
-      applyPreferences();
-      applyWordCanvasZoom();
-    });
-
-    // Mobile View Mode Toggle (All vs Focus)
-    el.modeAllBtn.addEventListener("click", () => {
-      state.prefs.viewMode = "all";
-      saveJson(STORAGE_KEYS.prefs, state.prefs);
-      applyPreferences();
-      renderSectionsBody();
-    });
-
-    el.modeFocusBtn.addEventListener("click", () => {
-      state.prefs.viewMode = "focus";
-      saveJson(STORAGE_KEYS.prefs, state.prefs);
-      applyPreferences();
-      renderSectionsBody();
-    });
-
-    el.focusPrevBtn.addEventListener("click", () => navigateToSection(state.activeSectionIndex - 1));
-    el.focusNextBtn.addEventListener("click", () => navigateToSection(state.activeSectionIndex + 1));
-
-    // Typography & Theme Controls
-    el.themeSelector.addEventListener("click", (e) => {
-      const btn = e.target.closest(".seg-btn");
-      if (!btn) return;
-      state.prefs.theme = btn.dataset.themeVal;
-      saveJson(STORAGE_KEYS.prefs, state.prefs);
-      applyPreferences();
-    });
-
-    el.fontSelector.addEventListener("click", (e) => {
-      const btn = e.target.closest(".seg-btn");
-      if (!btn) return;
-      state.prefs.font = btn.dataset.fontVal;
-      saveJson(STORAGE_KEYS.prefs, state.prefs);
-      applyPreferences();
-    });
-
-    el.sizeSelector.addEventListener("click", (e) => {
-      const btn = e.target.closest(".seg-btn");
-      if (!btn) return;
-      state.prefs.size = btn.dataset.sizeVal;
-      saveJson(STORAGE_KEYS.prefs, state.prefs);
-      applyPreferences();
-    });
-
-    el.leadingSelector.addEventListener("click", (e) => {
-      const btn = e.target.closest(".seg-btn");
-      if (!btn) return;
-      state.prefs.leading = btn.dataset.leadingVal;
-      saveJson(STORAGE_KEYS.prefs, state.prefs);
-      applyPreferences();
-    });
-
-    // Repo Configuration Save / Reset
-    el.saveRepoConfigBtn.addEventListener("click", () => {
-      state.repo = {
-        owner: el.repoOwnerInput.value.trim() || DEFAULT_REPO.owner,
-        repo: el.repoNameInput.value.trim() || DEFAULT_REPO.repo,
-        branch: el.repoBranchInput.value.trim() || DEFAULT_REPO.branch,
-        path: el.repoPathInput.value.trim() || DEFAULT_REPO.path,
-        token: el.githubTokenInput.value.trim()
-      };
-      saveJson(STORAGE_KEYS.repo, state.repo);
-      closeAllDrawers();
-      syncFromGitHub();
-    });
-
-    el.resetRepoConfigBtn.addEventListener("click", () => {
-      state.repo = { ...DEFAULT_REPO };
-      saveJson(STORAGE_KEYS.repo, state.repo);
-      populateRepoInputs();
-      syncFromGitHub();
-    });
-
-    // Local .docx Upload Inputs
-    el.settingsFileInput.addEventListener("change", (e) => handleLocalFileUpload(e.target.files[0]));
-    el.errorFileInput.addEventListener("change", (e) => handleLocalFileUpload(e.target.files[0]));
-
-    // Responsive Resize Handler for Auto Mode & Word Fit-to-Width Zoom
-    let resizeTimer = null;
-    window.addEventListener("resize", () => {
-      clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(async () => {
-        const prevLayout = el.html.getAttribute("data-layout");
-        applyPreferences();
-        const nextLayout = getEffectiveLayout();
-        if (nextLayout === "word") {
-          await ensureWordFormatRendered();
-        } else if (prevLayout !== nextLayout) {
-          renderSectionsBody();
+  allPages.forEach((pageEl, pageIdx) => {
+    pageEl.classList.add("w2r-paginated-page");
+    const logicalPageNum = docMeta.pgNumStart + pageIdx;
+    const footer = pageEl.querySelector(":scope > footer");
+    if (footer) {
+      const walker = document.createTreeWalker(footer, NodeFilter.SHOW_TEXT, null);
+      let tNode;
+      while ((tNode = walker.nextNode())) {
+        const trimmed = tNode.nodeValue.trim();
+        if (/^\d+$/.test(trimmed)) {
+          tNode.nodeValue = tNode.nodeValue.replace(trimmed, String(logicalPageNum));
         }
-      }, 150);
-    });
+      }
+    }
 
-    // Scroll Progress & Floating Back-to-Top Button
-    window.addEventListener(
-      "scroll",
-      () => {
-        const scrollTop = window.scrollY || document.documentElement.scrollTop;
-        const docHeight = document.documentElement.scrollHeight - document.documentElement.clientHeight;
-        const pct = docHeight > 0 ? Math.min(100, Math.max(0, (scrollTop / docHeight) * 100)) : 0;
-        el.progressFill.style.width = `${pct}%`;
-        el.backToTopBtn.classList.toggle("hidden", scrollTop < 380);
-      },
-      { passive: true }
-    );
+    const badge = document.createElement("span");
+    badge.className = "word-page-badge";
+    badge.textContent = `Page ${pageIdx + 1} of ${totalPages}`;
+    pageEl.appendChild(badge);
+  });
+}
 
-    el.backToTopBtn.addEventListener("click", () => {
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    });
+async function ensureWordPagesRendered() {
+  if (wordRendered || !rawDocxBuffer) return;
+
+  wordPageInfo.textContent = "Rendering Word pages...";
+  wordPreviewContainer.innerHTML = "";
+
+  if (!window.docx || !window.docx.renderAsync) {
+    wordPreviewContainer.innerHTML =
+      "<p style='padding:2rem;'>docx-preview library failed to load. Check your network connection.</p>";
+    return;
   }
 
-  // Boot
-  applyPreferences();
-  populateRepoInputs();
-  loadSavedNoteAuthor();
-  bindEvents();
-  syncFromGitHub();
-  fetchSharedNotes();
-})();
+  const { normalizedBuffer, meta } = await getParsedDocxData(rawDocxBuffer);
+
+  await window.docx.renderAsync(normalizedBuffer, wordPreviewContainer, null, {
+    className: "docx",
+    inWrapper: true,
+    ignoreWidth: false,
+    ignoreHeight: false,
+    ignoreFonts: false,
+    breakPages: true,
+    ignoreLastRenderedPageBreak: false,
+    experimental: false,
+    trimXmlDeclaration: true,
+    // Blob URLs avoid base64-encoding every embedded figure into the DOM,
+    // which keeps large image-heavy documents much lighter to render.
+    useBase64URL: false,
+    renderHeaders: true,
+    renderFooters: true,
+    renderFootnotes: true,
+    renderEndnotes: true
+  });
+
+  enhanceWordPreviewDom(wordPreviewContainer, meta);
+  await waitForRenderedImages(wordPreviewContainer);
+  paginateWordSections(wordPreviewContainer, meta);
+
+  wordRendered = true;
+  const pageCount = wordPreviewContainer.querySelectorAll("section.docx").length;
+  wordPageInfo.textContent = `Word Page Layout (${pageCount} ${
+    pageCount === 1 ? "page" : "pages"
+  })`;
+  fitWordPagesToViewport();
+}
+
+function fitWordPagesToViewport() {
+  const firstPage = wordPreviewContainer.querySelector("section.docx");
+  if (!firstPage) return;
+
+  // Reset any previous scaling before measuring the natural page width.
+  wordPreviewContainer.style.transform = "none";
+  wordPreviewContainer.style.zoom = "";
+  wordPreviewContainer.style.height = "auto";
+  wordPreviewContainer.style.marginBottom = "0px";
+
+  const pageWidth = firstPage.offsetWidth || 816;
+  const availableWidth = Math.max(280, wordViewport.clientWidth - 24);
+
+  let scale = 1;
+  if (wordZoomMode === "fit") {
+    scale = Math.min(1, availableWidth / pageWidth);
+    wordZoomLabel.textContent = scale < 0.99 ? `${Math.round(scale * 100)}%` : "100%";
+  } else {
+    scale = wordManualScale;
+    wordZoomLabel.textContent = `${Math.round(scale * 100)}%`;
+  }
+
+  // A sub-pixel difference is not worth scaling for. Manual zoom above 100%
+  // must still be applied, so compare against 1 instead of using >=.
+  wordCurrentScale = scale;
+  if (Math.abs(scale - 1) < 0.005) return;
+
+  if (typeof CSS !== "undefined" && CSS.supports && CSS.supports("zoom", "0.9")) {
+    // `zoom` reflows the pages at the scaled size. Unlike transform: scale()
+    // on the wrapper it does not force the browser to keep one giant
+    // composited layer for the whole 60+ page document, which is what made
+    // scrolling through shapes/figures/tables stutter.
+    wordPreviewContainer.style.zoom = String(scale);
+  } else {
+    const unscaledHeight = wordPreviewContainer.scrollHeight;
+    wordPreviewContainer.style.transform = `scale(${scale})`;
+    wordPreviewContainer.style.marginBottom = `${unscaledHeight * scale - unscaledHeight}px`;
+  }
+}
+
+wordZoomOutBtn.addEventListener("click", () => {
+  // Start stepping from the current fit scale so the first click does not
+  // jump back to 100% on a narrow screen.
+  if (wordZoomMode === "fit") wordManualScale = wordCurrentScale;
+  wordZoomMode = "manual";
+  wordManualScale = Math.max(0.4, Number((wordManualScale - 0.1).toFixed(2)));
+  fitWordPagesToViewport();
+});
+
+wordZoomInBtn.addEventListener("click", () => {
+  if (wordZoomMode === "fit") wordManualScale = wordCurrentScale;
+  wordZoomMode = "manual";
+  wordManualScale = Math.min(1.6, Number((wordManualScale + 0.1).toFixed(2)));
+  fitWordPagesToViewport();
+});
+
+wordZoomFitBtn.addEventListener("click", () => {
+  wordZoomMode = "fit";
+  wordManualScale = 1;
+  fitWordPagesToViewport();
+});
+
+function scrollToSectionInWordView(sectionTitle) {
+  if (!sectionTitle) return;
+  if (sectionTitle === "Title Page" || sectionTitle === "Document Start") {
+    const firstPage = wordPreviewContainer.querySelector("section.docx");
+    if (firstPage) firstPage.scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+
+  const normalizedTarget = sectionTitle.replace(/\s+/g, " ").trim().toLowerCase();
+  const candidates = Array.from(wordPreviewContainer.querySelectorAll("h1, h2, h3, h4, p"));
+  const match = candidates.find((el) => {
+    const txt = el.textContent.replace(/\s+/g, " ").trim().toLowerCase();
+    return txt === normalizedTarget || (txt.length > 0 && txt.startsWith(normalizedTarget));
+  });
+
+  if (match) {
+    match.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}
+
+/* =========================================================
+   IN-DOCUMENT SEARCH (WORKS IN BOTH MODES)
+   ========================================================= */
+searchToggleBtn.addEventListener("click", () => {
+  searchBar.classList.toggle("hidden");
+  if (!searchBar.classList.contains("hidden")) {
+    searchInput.focus();
+  } else {
+    clearSearchHighlights();
+  }
+});
+
+searchCloseBtn.addEventListener("click", () => {
+  searchBar.classList.add("hidden");
+  searchInput.value = "";
+  clearSearchHighlights();
+});
+
+function clearSearchHighlights() {
+  searchMatches = [];
+  currentMatchIndex = -1;
+  searchMatchCount.textContent = "0 matches";
+
+  document.querySelectorAll("mark.search-hit").forEach((mark) => {
+    const parent = mark.parentNode;
+    if (!parent) return;
+    parent.replaceChild(document.createTextNode(mark.textContent), mark);
+    parent.normalize();
+  });
+}
+
+function performSearch(query) {
+  clearSearchHighlights();
+  if (!query) return;
+
+  const root = activeRenderMode === "word" ? wordPreviewContainer : reflowContent;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+  const textNodes = [];
+  let node;
+  while ((node = walker.nextNode())) {
+    if (node.nodeValue && node.nodeValue.trim().length > 0) {
+      textNodes.push(node);
+    }
+  }
+
+  const lowerQuery = query.toLowerCase();
+  textNodes.forEach((textNode) => {
+    const text = textNode.nodeValue;
+    const lowerText = text.toLowerCase();
+    let idx = lowerText.indexOf(lowerQuery);
+    if (idx === -1) return;
+
+    const frag = document.createDocumentFragment();
+    let lastIdx = 0;
+    while (idx !== -1) {
+      frag.appendChild(document.createTextNode(text.slice(lastIdx, idx)));
+      const mark = document.createElement("mark");
+      mark.className = "search-hit";
+      mark.textContent = text.slice(idx, idx + query.length);
+      frag.appendChild(mark);
+      searchMatches.push(mark);
+
+      lastIdx = idx + query.length;
+      idx = lowerText.indexOf(lowerQuery, lastIdx);
+    }
+    frag.appendChild(document.createTextNode(text.slice(lastIdx)));
+    textNode.parentNode.replaceChild(frag, textNode);
+  });
+
+  if (searchMatches.length > 0) {
+    currentMatchIndex = 0;
+    highlightCurrentMatch();
+  } else {
+    searchMatchCount.textContent = "0 matches";
+  }
+}
+
+function highlightCurrentMatch() {
+  searchMatches.forEach((m, i) => m.classList.toggle("current", i === currentMatchIndex));
+  const active = searchMatches[currentMatchIndex];
+  if (active) {
+    searchMatchCount.textContent = `${currentMatchIndex + 1} of ${searchMatches.length}`;
+    active.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+}
+
+searchInput.addEventListener("input", () => performSearch(searchInput.value.trim()));
+searchNextBtn.addEventListener("click", () => {
+  if (!searchMatches.length) return;
+  currentMatchIndex = (currentMatchIndex + 1) % searchMatches.length;
+  highlightCurrentMatch();
+});
+searchPrevBtn.addEventListener("click", () => {
+  if (!searchMatches.length) return;
+  currentMatchIndex = (currentMatchIndex - 1 + searchMatches.length) % searchMatches.length;
+  highlightCurrentMatch();
+});
+
+/* =========================================================
+   LOAD DOCUMENT (LOCAL LIVE SERVER FIRST, THEN GITHUB)
+   ========================================================= */
+async function processDocxArrayBuffer(buffer, sourceLabel) {
+  rawDocxBuffer = buffer;
+  parsedDocxCache = null;
+  wordRendered = false;
+
+  await buildSectionsFromDocx(buffer);
+  loaderBanner.classList.add("hidden");
+  syncStatus.textContent = sourceLabel;
+  syncModeButtons();
+  await applyResolvedViewMode();
+}
+
+async function tryFetchLocalDocx() {
+  for (const path of LOCAL_DOCX_CANDIDATES) {
+    try {
+      const res = await fetch(path, { cache: "no-store" });
+      if (res.ok) {
+        return { buffer: await res.arrayBuffer(), label: `Local (${path.replace("./", "")})` };
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
+
+async function loadManuscript() {
+  loaderBanner.classList.remove("hidden");
+  syncStatus.textContent = "Loading...";
+
+  if (IS_LOCAL_DEV) {
+    loaderMessage.innerHTML = "Loading local <code>docs/main.docx</code>...";
+    const localHit = await tryFetchLocalDocx();
+    if (localHit) {
+      await processDocxArrayBuffer(localHit.buffer, localHit.label);
+      return;
+    }
+  }
+
+  loaderMessage.innerHTML = "Fetching latest <code>docs/main.docx</code> from GitHub...";
+  syncStatus.textContent = "Syncing...";
+
+  try {
+    const res = await fetch(`${REMOTE_DOCX_URL}?t=${Date.now()}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const buffer = await res.arrayBuffer();
+    await processDocxArrayBuffer(buffer, "Synced with GitHub");
+  } catch (err) {
+    syncStatus.textContent = "Offline";
+    loaderMessage.innerHTML = `Could not fetch <code>docs/main.docx</code> (${err.message}). Click <strong>.docx</strong> in the top bar to open a local file.`;
+  }
+}
+
+reloadBtn.addEventListener("click", loadManuscript);
+
+localFileInput.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  loaderBanner.classList.remove("hidden");
+  loaderMessage.textContent = `Loading ${file.name}...`;
+  const buffer = await file.arrayBuffer();
+  await processDocxArrayBuffer(buffer, `Local: ${file.name}`);
+});
+
+// Boot
+syncModeButtons();
+loadManuscript();
+syncNotesBadge();
