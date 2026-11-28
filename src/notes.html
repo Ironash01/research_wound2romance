@@ -1,0 +1,1208 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shared Notes | Research Reader</title>
+  <script src="https://unpkg.com/mammoth@1.8.0/mammoth.browser.min.js"></script>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-subtle: #f1f5f9;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --whole-bg: #f0fdf4;
+      --whole-text: #166534;
+      --whole-border: #bbf7d0;
+      --danger: #dc2626;
+      --danger-soft: #fef2f2;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+      --radius: 12px;
+    }
+
+    [data-theme="sepia"] {
+      --bg: #f4ecd8;
+      --surface: #fbf6ea;
+      --surface-subtle: #efe4cc;
+      --border: #dfd1b5;
+      --text: #2c2416;
+      --text-muted: #6b5b43;
+      --accent: #9a5b13;
+      --accent-hover: #7c470d;
+      --accent-soft: rgba(154, 91, 19, 0.12);
+      --whole-bg: rgba(22, 101, 52, 0.1);
+      --whole-text: #166534;
+      --whole-border: rgba(22, 101, 52, 0.25);
+      --shadow: 0 1px 3px rgba(44, 36, 22, 0.08);
+    }
+
+    [data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-subtle: #1e293b;
+      --border: #1f2937;
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #60a5fa;
+      --accent-soft: rgba(59, 130, 246, 0.14);
+      --whole-bg: rgba(34, 197, 94, 0.14);
+      --whole-text: #86efac;
+      --whole-border: rgba(34, 197, 94, 0.3);
+      --danger: #f87171;
+      --danger-soft: rgba(239, 68, 68, 0.14);
+      --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.6;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Sticky Top Navigation */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0.85rem 1.25rem;
+    }
+
+    .topbar-inner {
+      max-width: 1360px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 0.85rem;
+      flex-wrap: wrap;
+    }
+
+    .back-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      text-decoration: none;
+      color: var(--text);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      padding: 0.45rem 0.85rem;
+      border-radius: 8px;
+      font-size: 0.875rem;
+      font-weight: 600;
+      transition: background 0.15s ease;
+    }
+
+    .back-link:hover {
+      border-color: var(--accent);
+    }
+
+    .page-title-group {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+    }
+
+    .page-title {
+      font-size: 1.15rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .count-pill {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 0.8rem;
+      font-weight: 700;
+      padding: 0.15rem 0.6rem;
+      border-radius: 999px;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .icon-btn,
+    .theme-select {
+      background: var(--surface-subtle);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.45rem 0.75rem;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+    }
+
+    .icon-btn:hover,
+    .theme-select:hover {
+      border-color: var(--accent);
+    }
+
+    /* Full-Page Workspace Grid */
+    .workspace {
+      width: 100%;
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 1.5rem 1.25rem 3rem;
+      display: grid;
+      grid-template-columns: 400px minmax(0, 1fr);
+      gap: 1.75rem;
+      align-items: start;
+      flex: 1;
+    }
+
+    @media (max-width: 960px) {
+      .workspace {
+        grid-template-columns: 1fr;
+        padding: 1rem 0.9rem 2.5rem;
+        gap: 1.25rem;
+      }
+    }
+
+    /* Left Column: Composer & Scope Overview */
+    .sidebar {
+      position: sticky;
+      top: 4.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+    }
+
+    @media (max-width: 960px) {
+      .sidebar {
+        position: static;
+      }
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.25rem;
+      box-shadow: var(--shadow);
+    }
+
+    .panel-title {
+      font-size: 0.95rem;
+      font-weight: 700;
+      margin-bottom: 1rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .field {
+      margin-bottom: 0.95rem;
+    }
+
+    .field label {
+      display: block;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin-bottom: 0.35rem;
+    }
+
+    .input,
+    .select,
+    .textarea {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.6rem 0.75rem;
+      font-family: inherit;
+      font-size: 0.925rem;
+      transition: border-color 0.15s ease;
+    }
+
+    .input:focus,
+    .select:focus,
+    .textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    .textarea {
+      min-height: 190px;
+      resize: vertical;
+      line-height: 1.6;
+    }
+
+    .scope-quick-toggle {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.4rem;
+      margin-bottom: 0.55rem;
+    }
+
+    .scope-tab {
+      background: var(--surface-subtle);
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.42rem 0.6rem;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+      font-family: inherit;
+    }
+
+    .scope-tab.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .composer-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-top: 0.25rem;
+    }
+
+    .char-hint {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #ffffff;
+      border: none;
+      border-radius: 8px;
+      padding: 0.6rem 1.15rem;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease;
+      font-family: inherit;
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    /* Section Breakdown List */
+    .scope-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+      max-height: 260px;
+      overflow-y: auto;
+    }
+
+    .scope-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      background: transparent;
+      color: var(--text);
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 0.45rem 0.65rem;
+      font-size: 0.84rem;
+      text-align: left;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .scope-item:hover {
+      background: var(--surface-subtle);
+    }
+
+    .scope-item.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+
+    .scope-item-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .scope-item-count {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      background: var(--surface-subtle);
+      padding: 0.1rem 0.45rem;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+
+    /* Right Column: Full-Page Notes Feed */
+    .feed-column {
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+      min-width: 0;
+    }
+
+    .toolbar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 0.95rem 1.1rem;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 0.8rem;
+    }
+
+    .toolbar-row {
+      display: flex;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+    }
+
+    .search-input {
+      flex: 1;
+      min-width: 210px;
+    }
+
+    .sort-select {
+      width: auto;
+      min-width: 165px;
+    }
+
+    .filter-pills {
+      display: flex;
+      gap: 0.45rem;
+      flex-wrap: wrap;
+    }
+
+    .filter-pill {
+      background: var(--surface-subtle);
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0.32rem 0.8rem;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .filter-pill.active {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+
+    /* Note Cards */
+    .notes-feed {
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .note-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.35rem 1.45rem;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+    }
+
+    .note-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .note-meta {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      flex-wrap: wrap;
+    }
+
+    .note-author {
+      font-weight: 700;
+      font-size: 0.95rem;
+    }
+
+    .note-time {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .scope-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 0.22rem 0.65rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid transparent;
+    }
+
+    .scope-badge.whole-paper {
+      background: var(--whole-bg);
+      color: var(--whole-text);
+      border-color: var(--whole-border);
+    }
+
+    .note-body {
+      font-size: 0.98rem;
+      line-height: 1.7;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: var(--text);
+    }
+
+    .note-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding-top: 0.75rem;
+      border-top: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+
+    .note-action-group {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+    }
+
+    .card-btn {
+      background: transparent;
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 0.32rem 0.68rem;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      font-family: inherit;
+    }
+
+    .card-btn:hover {
+      background: var(--surface-subtle);
+      color: var(--text);
+    }
+
+    .card-btn.danger:hover {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border-color: var(--danger);
+    }
+
+    .card-btn.jump {
+      color: var(--accent);
+      border-color: var(--accent-soft);
+      background: var(--accent-soft);
+    }
+
+    .card-btn.jump:hover {
+      border-color: var(--accent);
+    }
+
+    /* Inline Edit Box */
+    .edit-box {
+      display: flex;
+      flex-direction: column;
+      gap: 0.7rem;
+    }
+
+    .edit-box textarea {
+      min-height: 160px;
+    }
+
+    .empty-state {
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius);
+      padding: 3rem 1.5rem;
+      text-align: center;
+      color: var(--text-muted);
+    }
+
+    .status-toast {
+      position: fixed;
+      bottom: 1.25rem;
+      right: 1.25rem;
+      background: var(--text);
+      color: var(--bg);
+      padding: 0.65rem 1rem;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(8px);
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      z-index: 50;
+    }
+
+    .status-toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <a href="index.html" class="back-link" id="backToReaderLink">&larr; Back to Reader</a>
+        <div class="page-title-group">
+          <h1 class="page-title">Shared Manuscript Notes</h1>
+          <span class="count-pill" id="totalNotesBadge">0</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" class="icon-btn" id="refreshBtn" title="Refresh notes">Refresh</button>
+        <select id="themeSelect" class="theme-select" aria-label="Color Theme">
+          <option value="light">Light</option>
+          <option value="sepia">Sepia</option>
+          <option value="dark">Dark</option>
+        </select>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Column: Full-Height Composer + Scope Navigation -->
+    <aside class="sidebar">
+      <section class="panel">
+        <div class="panel-title">
+          <span>Add a Note</span>
+        </div>
+
+        <form id="noteForm">
+          <div class="field">
+            <label for="authorInput">Your Name</label>
+            <input
+              type="text"
+              id="authorInput"
+              class="input"
+              placeholder="e.g., Reviewer / Author"
+              maxlength="60"
+            />
+          </div>
+
+          <div class="field">
+            <label>Note Scope</label>
+            <div class="scope-quick-toggle">
+              <button type="button" class="scope-tab active" data-mode="whole">Whole Paper</button>
+              <button type="button" class="scope-tab" data-mode="section">Specific Section</button>
+            </div>
+            <select id="sectionSelect" class="select">
+              <option value="Whole Paper">Whole Paper (General)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="noteTextarea">Note Content (supports multi-paragraph notes)</label>
+            <textarea
+              id="noteTextarea"
+              class="textarea"
+              placeholder="Write detailed feedback, revision reminders, or whole-paper notes..."
+              required
+            ></textarea>
+          </div>
+
+          <div class="composer-footer">
+            <span class="char-hint" id="charCount">0 chars (Ctrl+Enter to post)</span>
+            <button type="submit" class="btn-primary" id="submitNoteBtn">Post Note</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title">
+          <span>Notes by Scope</span>
+        </div>
+        <ul class="scope-list" id="scopeBreakdownList">
+          <li>
+            <button type="button" class="scope-item active" data-scope="ALL">
+              <span class="scope-item-label">All Notes</span>
+              <span class="scope-item-count" id="allScopeCount">0</span>
+            </button>
+          </li>
+        </ul>
+      </section>
+    </aside>
+
+    <!-- Right Column: Full-Page Notes Feed -->
+    <section class="feed-column">
+      <div class="toolbar">
+        <div class="toolbar-row">
+          <input
+            type="search"
+            id="searchInput"
+            class="input search-input"
+            placeholder="Search across all notes, sections, or authors..."
+          />
+          <select id="sortSelect" class="select sort-select">
+            <option value="newest">Newest First</option>
+            <option value="oldest">Oldest First</option>
+            <option value="section">Group by Section</option>
+          </select>
+        </div>
+
+        <div class="filter-pills" id="quickFilterPills">
+          <button type="button" class="filter-pill active" data-filter="ALL">All Notes</button>
+          <button type="button" class="filter-pill" data-filter="Whole Paper">Whole Paper</button>
+          <button type="button" class="filter-pill" data-filter="SECTIONS_ONLY">Section Notes</button>
+        </div>
+      </div>
+
+      <div class="notes-feed" id="notesFeed">
+        <div class="empty-state">Loading shared notes...</div>
+      </div>
+    </section>
+  </main>
+
+  <div class="status-toast" id="statusToast"></div>
+
+  <script>
+    const API_ENDPOINT = "/.netlify/functions/notes";
+    const DOCX_URL =
+      "https://raw.githubusercontent.com/Ironash01/research_wound2romance/main/docs/main.docx";
+    const WHOLE_PAPER_LABEL = "Whole Paper";
+
+    let allNotes = [];
+    let documentSections = [];
+    let activeScopeFilter = "ALL";
+    let editingNoteId = null;
+
+    const noteForm = document.getElementById("noteForm");
+    const authorInput = document.getElementById("authorInput");
+    const sectionSelect = document.getElementById("sectionSelect");
+    const noteTextarea = document.getElementById("noteTextarea");
+    const charCount = document.getElementById("charCount");
+    const submitNoteBtn = document.getElementById("submitNoteBtn");
+    const notesFeed = document.getElementById("notesFeed");
+    const totalNotesBadge = document.getElementById("totalNotesBadge");
+    const scopeBreakdownList = document.getElementById("scopeBreakdownList");
+    const searchInput = document.getElementById("searchInput");
+    const sortSelect = document.getElementById("sortSelect");
+    const refreshBtn = document.getElementById("refreshBtn");
+    const themeSelect = document.getElementById("themeSelect");
+    const backToReaderLink = document.getElementById("backToReaderLink");
+    const statusToast = document.getElementById("statusToast");
+
+    function showToast(message) {
+      statusToast.textContent = message;
+      statusToast.classList.add("show");
+      clearTimeout(showToast._timer);
+      showToast._timer = setTimeout(() => {
+        statusToast.classList.remove("show");
+      }, 2400);
+    }
+
+    // Theme Sync with index.html
+    function applyTheme(theme) {
+      document.documentElement.setAttribute("data-theme", theme);
+      localStorage.setItem("reader_theme", theme);
+      themeSelect.value = theme;
+    }
+
+    applyTheme(localStorage.getItem("reader_theme") || "light");
+    themeSelect.addEventListener("change", () => applyTheme(themeSelect.value));
+
+    // Save/Restore Author Name
+    authorInput.value = localStorage.getItem("notes_author_name") || "";
+    authorInput.addEventListener("input", () => {
+      localStorage.setItem("notes_author_name", authorInput.value);
+    });
+
+    // Character Counter & Ctrl+Enter Shortcut
+    noteTextarea.addEventListener("input", () => {
+      charCount.textContent = `${noteTextarea.value.length} chars (Ctrl+Enter to post)`;
+    });
+
+    noteTextarea.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        noteForm.requestSubmit();
+      }
+    });
+
+    // Quick Toggle between Whole Paper and Specific Section
+    document.querySelectorAll(".scope-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".scope-tab").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        if (btn.dataset.mode === "whole") {
+          sectionSelect.value = WHOLE_PAPER_LABEL;
+        } else if (sectionSelect.value === WHOLE_PAPER_LABEL && sectionSelect.options.length > 1) {
+          sectionSelect.selectedIndex = 1;
+        }
+      });
+    });
+
+    sectionSelect.addEventListener("change", () => {
+      const isWhole = sectionSelect.value === WHOLE_PAPER_LABEL;
+      document.querySelectorAll(".scope-tab").forEach((b) => {
+        b.classList.toggle("active", (b.dataset.mode === "whole") === isWhole);
+      });
+    });
+
+    // Extract Headings from docs/main.docx so sections match the reader
+    async function loadDocumentSections() {
+      try {
+        const res = await fetch(`${DOCX_URL}?t=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) return;
+        const arrayBuffer = await res.arrayBuffer();
+        const options = {
+          styleMap: [
+            "p[style-name='Title'] => h1:fresh",
+            "p[style-name='Subtitle'] => h2:fresh",
+            "p[style-name='Heading 1'] => h1:fresh",
+            "p[style-name='Heading 2'] => h2:fresh",
+            "p[style-name='Heading 3'] => h3:fresh",
+            "p[style-name='Heading 4'] => h4:fresh"
+          ]
+        };
+        const result = await mammoth.convertToHtml({ arrayBuffer }, options);
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(result.value, "text/html");
+        const headings = Array.from(doc.querySelectorAll("h1, h2, h3, h4"))
+          .map((h) => h.textContent.replace(/\s+/g, " ").trim())
+          .filter(Boolean);
+
+        documentSections = [...new Set(headings)];
+        populateSectionDropdown();
+      } catch (err) {
+        console.warn("Could not load manuscript headings:", err);
+      }
+    }
+
+    function populateSectionDropdown() {
+      const previousValue = sectionSelect.value;
+      const combined = new Set([WHOLE_PAPER_LABEL, ...documentSections]);
+      allNotes.forEach((n) => {
+        const sec = normalizeSection(n.section);
+        if (sec) combined.add(sec);
+      });
+
+      sectionSelect.innerHTML = "";
+      combined.forEach((sec) => {
+        const opt = document.createElement("option");
+        opt.value = sec;
+        opt.textContent = sec === WHOLE_PAPER_LABEL ? "Whole Paper (General)" : sec;
+        sectionSelect.appendChild(opt);
+      });
+
+      const params = new URLSearchParams(window.location.search);
+      const urlSection = params.get("section");
+      if (urlSection && !populateSectionDropdown._appliedUrl) {
+        populateSectionDropdown._appliedUrl = true;
+        if (![...combined].includes(urlSection)) {
+          const opt = document.createElement("option");
+          opt.value = urlSection;
+          opt.textContent = urlSection;
+          sectionSelect.appendChild(opt);
+        }
+        sectionSelect.value = urlSection;
+        backToReaderLink.href = `index.html?section=${encodeURIComponent(urlSection)}`;
+        const isWhole = urlSection === WHOLE_PAPER_LABEL;
+        document.querySelectorAll(".scope-tab").forEach((b) => {
+          b.classList.toggle("active", (b.dataset.mode === "whole") === isWhole);
+        });
+      } else if ([...combined].includes(previousValue)) {
+        sectionSelect.value = previousValue;
+      }
+    }
+
+    function normalizeSection(raw) {
+      if (!raw || raw.trim() === "" || raw.toLowerCase() === "general" || raw.toLowerCase() === "whole paper") {
+        return WHOLE_PAPER_LABEL;
+      }
+      return raw.trim();
+    }
+
+    function getNoteBody(note) {
+      return note.text ?? note.content ?? note.body ?? "";
+    }
+
+    // Fetch Notes from Netlify Blobs
+    async function fetchNotes() {
+      try {
+        const res = await fetch(API_ENDPOINT, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        allNotes = Array.isArray(data) ? data : Array.isArray(data.notes) ? data.notes : [];
+        populateSectionDropdown();
+        renderScopeBreakdown();
+        renderNotes();
+      } catch (err) {
+        notesFeed.innerHTML = `
+          <div class="empty-state">
+            Failed to load shared notes (${escapeHtml(err.message)}). Check your Netlify function deployment.
+          </div>
+        `;
+      }
+    }
+
+    // Create Note
+    noteForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = noteTextarea.value.trim();
+      if (!text) return;
+
+      const author = authorInput.value.trim() || "Anonymous";
+      const section = normalizeSection(sectionSelect.value);
+
+      submitNoteBtn.disabled = true;
+      submitNoteBtn.textContent = "Posting...";
+
+      try {
+        const res = await fetch(API_ENDPOINT, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            author,
+            section,
+            text,
+            content: text
+          })
+        });
+
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        noteTextarea.value = "";
+        charCount.textContent = "0 chars (Ctrl+Enter to post)";
+        showToast("Note posted");
+        await fetchNotes();
+      } catch (err) {
+        showToast(`Error posting note: ${err.message}`);
+      } finally {
+        submitNoteBtn.disabled = false;
+        submitNoteBtn.textContent = "Post Note";
+      }
+    });
+
+    // Update Note
+    async function saveEditedNote(id, updatedText, updatedSection, author) {
+      try {
+        const res = await fetch(`${API_ENDPOINT}?id=${encodeURIComponent(id)}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id,
+            author,
+            section: normalizeSection(updatedSection),
+            text: updatedText,
+            content: updatedText
+          })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        editingNoteId = null;
+        showToast("Note updated");
+        await fetchNotes();
+      } catch (err) {
+        showToast(`Error updating note: ${err.message}`);
+      }
+    }
+
+    // Delete Note
+    async function deleteNote(id) {
+      if (!confirm("Delete this shared note?")) return;
+      try {
+        const res = await fetch(`${API_ENDPOINT}?id=${encodeURIComponent(id)}`, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        showToast("Note deleted");
+        await fetchNotes();
+      } catch (err) {
+        showToast(`Error deleting note: ${err.message}`);
+      }
+    }
+
+    // Sidebar Scope Counts
+    function renderScopeBreakdown() {
+      totalNotesBadge.textContent = allNotes.length;
+      const counts = new Map();
+      counts.set(WHOLE_PAPER_LABEL, 0);
+
+      allNotes.forEach((n) => {
+        const sec = normalizeSection(n.section);
+        counts.set(sec, (counts.get(sec) || 0) + 1);
+      });
+
+      scopeBreakdownList.innerHTML = "";
+
+      const addScopeRow = (label, scopeKey, count) => {
+        const li = document.createElement("li");
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `scope-item ${activeScopeFilter === scopeKey ? "active" : ""}`;
+        btn.innerHTML = `
+          <span class="scope-item-label">${escapeHtml(label)}</span>
+          <span class="scope-item-count">${count}</span>
+        `;
+        btn.addEventListener("click", () => {
+          activeScopeFilter = scopeKey;
+          syncFilterPills();
+          renderScopeBreakdown();
+          renderNotes();
+        });
+        li.appendChild(btn);
+        scopeBreakdownList.appendChild(li);
+      };
+
+      addScopeRow("All Notes", "ALL", allNotes.length);
+      addScopeRow("Whole Paper (General)", WHOLE_PAPER_LABEL, counts.get(WHOLE_PAPER_LABEL) || 0);
+
+      counts.forEach((count, sec) => {
+        if (sec !== WHOLE_PAPER_LABEL && count > 0) {
+          addScopeRow(sec, sec, count);
+        }
+      });
+    }
+
+    function syncFilterPills() {
+      document.querySelectorAll(".filter-pill").forEach((pill) => {
+        pill.classList.toggle("active", pill.dataset.filter === activeScopeFilter);
+      });
+    }
+
+    document.querySelectorAll(".filter-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        activeScopeFilter = pill.dataset.filter;
+        syncFilterPills();
+        renderScopeBreakdown();
+        renderNotes();
+      });
+    });
+
+    searchInput.addEventListener("input", renderNotes);
+    sortSelect.addEventListener("change", renderNotes);
+    refreshBtn.addEventListener("click", async () => {
+      await fetchNotes();
+      showToast("Notes refreshed");
+    });
+
+    // Render Full-Page Note Cards
+    function renderNotes() {
+      const query = searchInput.value.trim().toLowerCase();
+      const sortBy = sortSelect.value;
+
+      let filtered = allNotes.filter((note) => {
+        const sec = normalizeSection(note.section);
+        const body = getNoteBody(note);
+        const author = note.author || "Anonymous";
+
+        if (activeScopeFilter === "Whole Paper" && sec !== WHOLE_PAPER_LABEL) return false;
+        if (activeScopeFilter === "SECTIONS_ONLY" && sec === WHOLE_PAPER_LABEL) return false;
+        if (
+          activeScopeFilter !== "ALL" &&
+          activeScopeFilter !== "Whole Paper" &&
+          activeScopeFilter !== "SECTIONS_ONLY" &&
+          sec !== activeScopeFilter
+        ) {
+          return false;
+        }
+
+        if (query) {
+          const haystack = `${author} ${sec} ${body}`.toLowerCase();
+          if (!haystack.includes(query)) return false;
+        }
+
+        return true;
+      });
+
+      filtered.sort((a, b) => {
+        const timeA = new Date(a.updatedAt || a.createdAt || 0).getTime();
+        const timeB = new Date(b.updatedAt || b.createdAt || 0).getTime();
+        if (sortBy === "oldest") return timeA - timeB;
+        if (sortBy === "section") {
+          return normalizeSection(a.section).localeCompare(normalizeSection(b.section)) || timeB - timeA;
+        }
+        return timeB - timeA;
+      });
+
+      if (filtered.length === 0) {
+        notesFeed.innerHTML = `
+          <div class="empty-state">
+            No shared notes match the current filter.
+          </div>
+        `;
+        return;
+      }
+
+      notesFeed.innerHTML = "";
+      filtered.forEach((note) => {
+        const sec = normalizeSection(note.section);
+        const isWhole = sec === WHOLE_PAPER_LABEL;
+        const body = getNoteBody(note);
+        const author = note.author || "Anonymous";
+        const timestamp = formatTimestamp(note.updatedAt || note.createdAt);
+        const isEditing = editingNoteId === note.id;
+
+        const card = document.createElement("article");
+        card.className = "note-card";
+
+        if (isEditing) {
+          const sectionOptions = Array.from(sectionSelect.options)
+            .map(
+              (opt) =>
+                `<option value="${escapeHtml(opt.value)}" ${
+                  opt.value === sec ? "selected" : ""
+                }>${escapeHtml(opt.textContent)}</option>`
+            )
+            .join("");
+
+          card.innerHTML = `
+            <div class="edit-box">
+              <div class="field" style="margin-bottom:0;">
+                <label>Scope</label>
+                <select class="select edit-section-select">${sectionOptions}</select>
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label>Edit Note</label>
+                <textarea class="textarea edit-textarea">${escapeHtml(body)}</textarea>
+              </div>
+              <div class="note-action-group">
+                <button type="button" class="btn-primary save-edit-btn">Save Changes</button>
+                <button type="button" class="card-btn cancel-edit-btn">Cancel</button>
+              </div>
+            </div>
+          `;
+
+          card.querySelector(".save-edit-btn").addEventListener("click", () => {
+            const newText = card.querySelector(".edit-textarea").value.trim();
+            const newSec = card.querySelector(".edit-section-select").value;
+            if (newText) {
+              saveEditedNote(note.id, newText, newSec, author);
+            }
+          });
+
+          card.querySelector(".cancel-edit-btn").addEventListener("click", () => {
+            editingNoteId = null;
+            renderNotes();
+          });
+        } else {
+          const readerHref = isWhole
+            ? "index.html"
+            : `index.html?section=${encodeURIComponent(sec)}`;
+
+          card.innerHTML = `
+            <div class="note-header">
+              <div class="note-meta">
+                <span class="note-author">${escapeHtml(author)}</span>
+                <span class="note-time">${escapeHtml(timestamp)}</span>
+              </div>
+              <span class="scope-badge ${isWhole ? "whole-paper" : ""}">
+                ${escapeHtml(isWhole ? "Whole Paper" : sec)}
+              </span>
+            </div>
+
+            <div class="note-body">${escapeHtml(body)}</div>
+
+            <div class="note-actions">
+              <div class="note-action-group">
+                <button type="button" class="card-btn edit-btn">Edit</button>
+                <button type="button" class="card-btn danger delete-btn">Delete</button>
+              </div>
+              <a href="${readerHref}" class="card-btn jump">
+                ${isWhole ? "Open Reader &rarr;" : "Jump to Section &rarr;"}
+              </a>
+            </div>
+          `;
+
+          card.querySelector(".edit-btn").addEventListener("click", () => {
+            editingNoteId = note.id;
+            renderNotes();
+          });
+
+          card.querySelector(".delete-btn").addEventListener("click", () => {
+            deleteNote(note.id);
+          });
+        }
+
+        notesFeed.appendChild(card);
+      });
+    }
+
+    function formatTimestamp(iso) {
+      if (!iso) return "";
+      const date = new Date(iso);
+      if (Number.isNaN(date.getTime())) return "";
+      return date.toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit"
+      });
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    loadDocumentSections();
+    fetchNotes();
+  </script>
+</body>
+</html>

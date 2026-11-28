@@ -1,437 +1,760 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light" data-font="serif" data-size="md" data-leading="comfortable" data-layout="mobile">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#ffffff" id="metaThemeColor" />
-  <meta name="description" content="Responsive live research paper reader synced directly with Ironash01/research_wound2romance (docs/main.docx). Supports mobile sectioning and full Word formatting retention." />
-  <title>Wound2Romance — Live Research Reader</title>
-
-  <!-- Google Fonts for crisp academic reading -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Tinos:ital,wght@0,400;0,700;1,400;1,700&display=swap" rel="stylesheet" />
-
-  <link rel="stylesheet" href="./styles.css" />
-
-  <!-- Mammoth.js for mobile reflowable sectioning with CDN fallback -->
-  <script src="https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js"></script>
-  <script>
-    if (typeof window.mammoth === "undefined") {
-      document.write('<script src="https://unpkg.com/mammoth@1.8.0/mammoth.browser.min.js"><\/script>');
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Research Reader | wound2romance</title>
+  <script src="https://unpkg.com/mammoth@1.8.0/mammoth.browser.min.js"></script>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-subtle: #f1f5f9;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+      --radius: 12px;
+      --reader-font: Georgia, "Times New Roman", Times, serif;
+      --ui-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
     }
-  </script>
 
-  <!-- JSZip + docx-preview for faithful Word formatting retention on tablet & desktop -->
-  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
-  <script>
-    if (typeof window.JSZip === "undefined") {
-      document.write('<script src="https://unpkg.com/jszip@3.10.1/dist/jszip.min.js"><\/script>');
+    [data-theme="sepia"] {
+      --bg: #f4ecd8;
+      --surface: #fbf6ea;
+      --surface-subtle: #efe4cc;
+      --border: #dfd1b5;
+      --text: #2c2416;
+      --text-muted: #6b5b43;
+      --accent: #9a5b13;
+      --accent-hover: #7c470d;
+      --accent-soft: rgba(154, 91, 19, 0.12);
+      --shadow: 0 1px 3px rgba(44, 36, 22, 0.08);
     }
-  </script>
-  <script src="https://cdn.jsdelivr.net/npm/docx-preview@0.4.1/dist/docx-preview.min.js"></script>
-  <script>
-    if (typeof window.docx === "undefined") {
-      document.write('<script src="https://unpkg.com/docx-preview@0.4.1/dist/docx-preview.min.js"><\/script>');
+
+    [data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-subtle: #1e293b;
+      --border: #1f2937;
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #60a5fa;
+      --accent-soft: rgba(59, 130, 246, 0.15);
+      --shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
     }
-  </script>
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: var(--ui-font);
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      line-height: 1.6;
+    }
+
+    /* Sticky Top Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0.75rem 1.1rem;
+    }
+
+    .topbar-inner {
+      max-width: 1380px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+    }
+
+    .toc-toggle-btn {
+      display: none;
+      background: var(--surface-subtle);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.42rem 0.7rem;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    @media (max-width: 960px) {
+      .toc-toggle-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+      }
+    }
+
+    .brand-title {
+      font-size: 1.05rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .controls-group {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      flex-wrap: wrap;
+    }
+
+    .ctrl-btn,
+    .ctrl-select {
+      background: var(--surface-subtle);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.42rem 0.72rem;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .ctrl-btn:hover,
+    .ctrl-select:hover {
+      border-color: var(--accent);
+    }
+
+    .ctrl-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .notes-header-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      text-decoration: none;
+      background: var(--accent);
+      color: #ffffff;
+      border: 1px solid var(--accent);
+      border-radius: 8px;
+      padding: 0.44rem 0.85rem;
+      font-size: 0.84rem;
+      font-weight: 600;
+      transition: background 0.15s ease;
+    }
+
+    .notes-header-btn:hover {
+      background: var(--accent-hover);
+    }
+
+    .notes-badge {
+      background: rgba(255, 255, 255, 0.22);
+      color: #ffffff;
+      padding: 0.05rem 0.48rem;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 700;
+    }
+
+    /* Main Layout */
+    .layout {
+      max-width: 1380px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 1.25rem 1.1rem 3rem;
+      display: grid;
+      grid-template-columns: 290px minmax(0, 1fr);
+      gap: 1.5rem;
+      align-items: start;
+      flex: 1;
+    }
+
+    @media (max-width: 960px) {
+      .layout {
+        grid-template-columns: 1fr;
+        padding: 0.9rem 0.85rem 2.5rem;
+      }
+    }
+
+    /* Left Sidebar TOC */
+    .toc-sidebar {
+      position: sticky;
+      top: 4.35rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1rem;
+      box-shadow: var(--shadow);
+      max-height: calc(100vh - 5.5rem);
+      overflow-y: auto;
+    }
+
+    @media (max-width: 960px) {
+      .toc-sidebar {
+        display: none;
+        position: static;
+        max-height: none;
+        margin-bottom: 0.5rem;
+      }
+      .toc-sidebar.open {
+        display: block;
+      }
+    }
+
+    .toc-header {
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-bottom: 0.65rem;
+      padding-bottom: 0.45rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .toc-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .toc-btn {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      color: var(--text);
+      border: 1px solid transparent;
+      border-radius: 7px;
+      padding: 0.42rem 0.6rem;
+      font-size: 0.84rem;
+      cursor: pointer;
+      line-height: 1.35;
+      font-family: inherit;
+    }
+
+    .toc-btn:hover {
+      background: var(--surface-subtle);
+    }
+
+    .toc-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+
+    .toc-btn.level-2 {
+      padding-left: 1.15rem;
+      font-size: 0.81rem;
+    }
+
+    .toc-btn.level-3,
+    .toc-btn.level-4 {
+      padding-left: 1.75rem;
+      font-size: 0.79rem;
+      color: var(--text-muted);
+    }
+
+    /* Reader Surface */
+    .reader-shell {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 2.25rem 2.5rem;
+      box-shadow: var(--shadow);
+      min-width: 0;
+    }
+
+    @media (max-width: 640px) {
+      .reader-shell {
+        padding: 1.25rem 1.05rem;
+      }
+    }
+
+    .section-nav-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding-bottom: 1rem;
+      margin-bottom: 1.35rem;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+
+    .current-section-label {
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .section-pager {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+    }
+
+    /* Manuscript Typography */
+    .manuscript-content {
+      font-family: var(--reader-font);
+      font-size: 1.06rem;
+      line-height: 1.85;
+      color: var(--text);
+      max-width: 74ch;
+      margin: 0 auto;
+    }
+
+    .manuscript-content h1,
+    .manuscript-content h2,
+    .manuscript-content h3,
+    .manuscript-content h4 {
+      font-family: var(--ui-font);
+      color: var(--text);
+      margin-top: 1.65rem;
+      margin-bottom: 0.75rem;
+      line-height: 1.3;
+      scroll-margin-top: 5rem;
+    }
+
+    .manuscript-content h1:first-child,
+    .manuscript-content h2:first-child {
+      margin-top: 0;
+    }
+
+    .manuscript-content h1 {
+      font-size: 1.55rem;
+      font-weight: 800;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.4rem;
+    }
+
+    .manuscript-content h2 {
+      font-size: 1.28rem;
+      font-weight: 700;
+    }
+
+    .manuscript-content h3 {
+      font-size: 1.1rem;
+      font-weight: 700;
+    }
+
+    .manuscript-content p {
+      margin-bottom: 1.05rem;
+      text-align: left;
+    }
+
+    .manuscript-content ul,
+    .manuscript-content ol {
+      margin: 0.75rem 0 1.15rem 1.5rem;
+    }
+
+    .manuscript-content li {
+      margin-bottom: 0.45rem;
+    }
+
+    .manuscript-content table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 1.25rem 0;
+      font-family: var(--ui-font);
+      font-size: 0.9rem;
+      display: block;
+      overflow-x: auto;
+    }
+
+    .manuscript-content th,
+    .manuscript-content td {
+      border: 1px solid var(--border);
+      padding: 0.55rem 0.75rem;
+      text-align: left;
+      vertical-align: top;
+    }
+
+    .manuscript-content th {
+      background: var(--surface-subtle);
+      font-weight: 700;
+    }
+
+    /* APA 7th Hanging Indent for References / Bibliography */
+    .apa-reference {
+      padding-left: 2rem;
+      text-indent: -2rem;
+      margin-bottom: 0.9rem;
+    }
+
+    /* Formatting-Retention Mode (Academic Paper Layout for Tablet/Desktop) */
+    .reader-shell.retain-format .manuscript-content {
+      font-family: "Times New Roman", Times, Georgia, serif;
+      font-size: 12pt;
+      line-height: 2;
+      max-width: 8.5in;
+    }
+
+    .reader-shell.retain-format .manuscript-content p {
+      text-indent: 0.5in;
+      margin-bottom: 0;
+    }
+
+    .reader-shell.retain-format .manuscript-content p.apa-reference {
+      padding-left: 0.5in;
+      text-indent: -0.5in;
+      margin-bottom: 0;
+    }
+
+    .reader-shell.retain-format .manuscript-content h1,
+    .reader-shell.retain-format .manuscript-content h2,
+    .reader-shell.retain-format .manuscript-content h3 {
+      font-family: "Times New Roman", Times, Georgia, serif;
+      font-size: 12pt;
+      border-bottom: none;
+      padding-bottom: 0;
+      margin-top: 12pt;
+      margin-bottom: 0;
+    }
+
+    .reader-shell.retain-format .manuscript-content h1 {
+      text-align: center;
+    }
+
+    .status-banner {
+      padding: 2rem 1rem;
+      text-align: center;
+      color: var(--text-muted);
+    }
+
+    .hidden-file-input {
+      display: none;
+    }
+  </style>
 </head>
 <body>
-  <!-- Reading Progress Bar -->
-  <div class="reading-progress-track" aria-hidden="true">
-    <div class="reading-progress-fill" id="readingProgressFill"></div>
-  </div>
-
-  <!-- Sticky Top App Bar -->
-  <header class="top-header" id="topHeader">
-    <div class="header-main">
+  <header class="topbar">
+    <div class="topbar-inner">
       <div class="brand-group">
-        <button class="icon-btn toc-trigger" id="openTocBtn" aria-label="Open Table of Contents" title="Sections & Table of Contents">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="3" y1="6" x2="21" y2="6"></line>
-            <line x1="3" y1="12" x2="15" y2="12"></line>
-            <line x1="3" y1="18" x2="18" y2="18"></line>
-          </svg>
-        </button>
-        <div class="brand-text">
-          <div class="brand-title-row">
-            <span class="brand-title">Wound2Romance</span>
-            <span class="source-badge" id="sourceBadge" title="Document source">GitHub Live</span>
-          </div>
-          <button class="sync-status-btn" id="syncStatusBtn" title="Click to view commit details or refresh">
-            <span class="status-dot syncing" id="statusDot"></span>
-            <span class="status-label" id="statusLabel">Connecting to GitHub...</span>
-          </button>
-        </div>
+        <button type="button" class="toc-toggle-btn" id="tocToggleBtn">Sections</button>
+        <span class="brand-title">Research Reader</span>
       </div>
 
-      <div class="header-actions">
-        <button class="icon-btn" id="refreshBtn" aria-label="Sync latest version from GitHub" title="Fetch latest docs/main.docx">
-          <svg id="refreshIcon" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="23 4 23 10 17 10"></polyline>
-            <polyline points="1 20 1 14 7 14"></polyline>
-            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-          </svg>
+      <div class="controls-group">
+        <button type="button" class="ctrl-btn active" id="modeSectionBtn" title="View one Word heading section at a time">
+          Section View
         </button>
+        <button type="button" class="ctrl-btn" id="modeFullBtn" title="Preserve full academic paper formatting">
+          Full Paper Format
+        </button>
+        <select id="themeSelect" class="ctrl-select" aria-label="Color Theme">
+          <option value="light">Light</option>
+          <option value="sepia">Sepia</option>
+          <option value="dark">Dark</option>
+        </select>
+        <button type="button" class="ctrl-btn" id="reloadDocBtn" title="Reload docs/main.docx from GitHub">
+          Sync Doc
+        </button>
+        <label for="localDocxInput" class="ctrl-btn" title="Open a local .docx file">
+          Open .docx
+        </label>
+        <input type="file" id="localDocxInput" class="hidden-file-input" accept=".docx" />
 
-        <button class="icon-btn" id="toggleSearchBtn" aria-label="Search document" title="Search text">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="11" cy="11" r="8"></circle>
-            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-          </svg>
-        </button>
-
-        <button class="icon-btn notes-trigger-btn" id="openNotesBtn" aria-label="Shared Research Notes" title="Shared Research Notes">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-            <polyline points="14 2 14 8 20 8"></polyline>
-            <line x1="16" y1="13" x2="8" y2="13"></line>
-            <line x1="16" y1="17" x2="8" y2="17"></line>
-            <polyline points="10 9 9 9 8 9"></polyline>
-          </svg>
-          <span class="notes-badge hidden" id="notesCountBadge">0</span>
-        </button>
-
-        <button class="icon-btn" id="openSettingsBtn" aria-label="Reader & Repository Settings" title="Appearance, Layout & Repo Settings">
-          <span class="aa-glyph">Aa</span>
-        </button>
+        <!-- Opens full-page Shared Notes directly -->
+        <a href="notes.html" id="sharedNotesLink" class="notes-header-btn" title="Open Shared Notes Page">
+          Shared Notes <span class="notes-badge" id="notesCountBadge">0</span>
+        </a>
       </div>
     </div>
-
-    <!-- Collapsible Search Bar -->
-    <div class="search-bar-container hidden" id="searchBarContainer">
-      <div class="search-input-wrap">
-        <svg class="search-inline-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <circle cx="11" cy="11" r="8"></circle>
-          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-        </svg>
-        <input type="search" id="searchInput" placeholder="Search paper text, authors, keywords..." autocomplete="off" />
-        <span class="search-count" id="searchCount">0 / 0</span>
-        <div class="search-nav-btns">
-          <button type="button" id="prevMatchBtn" aria-label="Previous match" title="Previous match">&#8593;</button>
-          <button type="button" id="nextMatchBtn" aria-label="Next match" title="Next match">&#8595;</button>
-        </div>
-        <button type="button" class="close-search-btn" id="closeSearchBtn" aria-label="Close search">&times;</button>
-      </div>
-    </div>
-
-    <!-- Horizontal Swipeable Section Pills -->
-    <nav class="section-pills-bar" id="sectionPillsBar" aria-label="Document Sections">
-      <div class="section-pills-track" id="sectionPillsTrack">
-        <span class="pill-placeholder">Loading sections...</span>
-      </div>
-    </nav>
   </header>
 
-  <!-- Main Reader Viewport -->
-  <main class="reader-shell" id="readerShell">
-    <!-- Loading Skeleton State -->
-    <section class="state-card loading-state" id="loadingState" aria-live="polite">
-      <div class="spinner"></div>
-      <h2>Fetching Latest Manuscript</h2>
-      <p>Pulling <code>docs/main.docx</code> from <strong>Ironash01/research_wound2romance</strong> and preparing layout...</p>
-      <div class="skeleton-lines">
-        <div class="sk-line w-75"></div>
-        <div class="sk-line w-100"></div>
-        <div class="sk-line w-90"></div>
-        <div class="sk-line w-60"></div>
+  <main class="layout">
+    <aside class="toc-sidebar" id="tocSidebar">
+      <div class="toc-header">Manuscript Sections</div>
+      <ul class="toc-list" id="tocList">
+        <li><span class="current-section-label">Loading sections...</span></li>
+      </ul>
+    </aside>
+
+    <section class="reader-shell" id="readerShell">
+      <div class="section-nav-bar" id="sectionNavBar">
+        <span class="current-section-label" id="currentSectionLabel">Loading manuscript...</span>
+        <div class="section-pager">
+          <button type="button" class="ctrl-btn" id="prevSectionBtn">&larr; Prev</button>
+          <button type="button" class="ctrl-btn" id="nextSectionBtn">Next &rarr;</button>
+        </div>
       </div>
+
+      <article class="manuscript-content" id="manuscriptContent">
+        <div class="status-banner">Fetching docs/main.docx from GitHub...</div>
+      </article>
     </section>
-
-    <!-- Error / Private Repo Fallback State -->
-    <section class="state-card error-state hidden" id="errorState" role="alert">
-      <div class="error-icon">!</div>
-      <h2 id="errorTitle">Unable to Load Document</h2>
-      <p id="errorMessage">Could not retrieve <code>docs/main.docx</code> from GitHub.</p>
-      <div class="error-actions">
-        <button class="btn-primary" id="retryFetchBtn">Try Again</button>
-        <button class="btn-secondary" id="errorOpenSettingsBtn">Configure Token / Repo</button>
-      </div>
-      <div class="local-fallback-box">
-        <p class="fallback-hint">Or preview a local <code>.docx</code> file directly on this device:</p>
-        <label class="file-upload-label">
-          <input type="file" id="errorFileInput" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
-          <span>Choose Local .docx File</span>
-        </label>
-      </div>
-    </section>
-
-    <!-- Document Content Container -->
-    <article class="document-container hidden" id="documentContainer">
-      <!-- Document Metadata & Layout Toolbar -->
-      <div class="doc-meta-banner" id="docMetaBanner">
-        <div class="meta-pills">
-          <span class="meta-chip" id="metaSectionCount">0 sections</span>
-          <span class="meta-chip" id="metaWordCount">0 words</span>
-          <span class="meta-chip" id="metaReadTime">0 min read</span>
-        </div>
-
-        <div class="banner-controls-group">
-          <!-- Primary Format Switcher: Auto vs Mobile Reader vs Word Format -->
-          <div class="view-mode-switch" role="group" aria-label="Document formatting mode" id="formatModeSwitch">
-            <button type="button" class="mode-btn active" data-format-val="auto" title="Auto: Word Format on Tablet/Desktop, Mobile Reader on Phone">Auto</button>
-            <button type="button" class="mode-btn" data-format-val="mobile" title="Reflowable mobile-friendly sections">Mobile View</button>
-            <button type="button" class="mode-btn" data-format-val="word" title="Retain original Microsoft Word formatting & page layout">Word Format</button>
-          </div>
-
-          <!-- Sub-controls for Mobile Reader mode -->
-          <div class="view-mode-switch" role="group" aria-label="Section display mode" id="mobileSubControls">
-            <button type="button" class="mode-btn active" id="modeAllBtn" data-mode="all">All</button>
-            <button type="button" class="mode-btn" id="modeFocusBtn" data-mode="focus">Focus</button>
-          </div>
-
-          <!-- Sub-controls for Word Format mode (Zoom / Fit) -->
-          <div class="view-mode-switch hidden" role="group" aria-label="Word page zoom" id="wordZoomControls">
-            <button type="button" class="mode-btn active" data-zoom-val="fit" title="Auto-fit page width to viewport">Fit</button>
-            <button type="button" class="mode-btn" data-zoom-val="1" title="Actual 100% Word page scale">100%</button>
-            <button type="button" class="mode-btn" data-zoom-val="1.15" title="Zoom in 115%">115%</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Mobile Reflowable Sections Mount Point -->
-      <div class="sections-mount" id="sectionsMount"></div>
-
-      <!-- Faithful Word Formatting Mount Point (docx-preview) -->
-      <div class="word-format-shell hidden" id="wordFormatShell">
-        <div class="word-format-notice" id="wordFormatNotice">
-          <span>Showing original Word layout, fonts, margins &amp; spacing</span>
-          <span class="word-zoom-indicator" id="wordZoomIndicator">Fit to width</span>
-        </div>
-        <div class="word-canvas-viewport" id="wordCanvasViewport">
-          <div class="word-render-host" id="wordRenderHost"></div>
-        </div>
-      </div>
-
-      <!-- Section Focus Bottom Navigation (Mobile View) -->
-      <nav class="focus-nav-bar hidden" id="focusNavBar" aria-label="Section pagination">
-        <button type="button" class="focus-nav-btn prev" id="focusPrevBtn">
-          <span class="nav-dir">&larr; Previous</span>
-          <span class="nav-sec-name" id="focusPrevLabel">None</span>
-        </button>
-        <button type="button" class="focus-nav-btn next" id="focusNextBtn">
-          <span class="nav-dir">Next &rarr;</span>
-          <span class="nav-sec-name" id="focusNextLabel">None</span>
-        </button>
-      </nav>
-    </article>
   </main>
 
-  <!-- Floating Back-to-Top Button -->
-  <button class="fab-top hidden" id="backToTopBtn" aria-label="Back to top" title="Back to top">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-      <polyline points="18 15 12 9 6 15"></polyline>
-    </svg>
-  </button>
+  <script>
+    const DOCX_URL =
+      "https://raw.githubusercontent.com/Ironash01/research_wound2romance/main/docs/main.docx";
+    const NOTES_API = "/.netlify/functions/notes";
 
-  <!-- Backdrop Overlay -->
-  <div class="drawer-backdrop hidden" id="drawerBackdrop"></div>
+    let sections = [];
+    let activeSectionIndex = 0;
+    let viewMode = "section"; // "section" | "full"
 
-  <!-- Table of Contents Drawer -->
-  <aside class="drawer toc-drawer" id="tocDrawer" aria-label="Table of Contents" aria-hidden="true">
-    <div class="drawer-header">
-      <div>
-        <h3>Paper Sections</h3>
-        <p class="drawer-subtitle" id="tocSummaryText">Jump directly to any section</p>
-      </div>
-      <button class="icon-btn" id="closeTocBtn" aria-label="Close Table of Contents">&times;</button>
-    </div>
-    <div class="toc-filter-wrap">
-      <input type="text" id="tocFilterInput" placeholder="Filter sections..." autocomplete="off" />
-    </div>
-    <div class="toc-list" id="tocList"></div>
-  </aside>
+    const tocSidebar = document.getElementById("tocSidebar");
+    const tocToggleBtn = document.getElementById("tocToggleBtn");
+    const tocList = document.getElementById("tocList");
+    const readerShell = document.getElementById("readerShell");
+    const sectionNavBar = document.getElementById("sectionNavBar");
+    const currentSectionLabel = document.getElementById("currentSectionLabel");
+    const manuscriptContent = document.getElementById("manuscriptContent");
+    const prevSectionBtn = document.getElementById("prevSectionBtn");
+    const nextSectionBtn = document.getElementById("nextSectionBtn");
+    const modeSectionBtn = document.getElementById("modeSectionBtn");
+    const modeFullBtn = document.getElementById("modeFullBtn");
+    const themeSelect = document.getElementById("themeSelect");
+    const reloadDocBtn = document.getElementById("reloadDocBtn");
+    const localDocxInput = document.getElementById("localDocxInput");
+    const sharedNotesLink = document.getElementById("sharedNotesLink");
+    const notesCountBadge = document.getElementById("notesCountBadge");
 
-  <!-- Shared Collaborative Notes Drawer -->
-  <aside class="drawer notes-drawer" id="notesDrawer" aria-label="Shared Research Notes" aria-hidden="true">
-    <div class="drawer-header">
-      <div class="notes-header-title-wrap">
-        <div class="notes-title-row">
-          <h3>Shared Notes</h3>
-          <span class="notes-db-pill" id="notesDbPill" title="Database connection status">
-            <span class="status-dot syncing" id="notesDbStatusDot"></span>
-            <span id="notesDbStatusText">Connecting...</span>
-          </span>
-        </div>
-        <p class="drawer-subtitle">Everyone can add &amp; edit notes in Netlify DB</p>
-      </div>
-      <div class="notes-header-btns">
-        <button type="button" class="icon-btn" id="refreshNotesBtn" aria-label="Refresh notes" title="Refresh notes from Netlify DB">
-          <svg id="refreshNotesIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="23 4 23 10 17 10"></polyline>
-            <polyline points="1 20 1 14 7 14"></polyline>
-            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-          </svg>
-        </button>
-        <button type="button" class="icon-btn" id="closeNotesBtn" aria-label="Close Shared Notes">&times;</button>
-      </div>
-    </div>
+    // Theme Sync with notes.html
+    function applyTheme(theme) {
+      document.documentElement.setAttribute("data-theme", theme);
+      localStorage.setItem("reader_theme", theme);
+      themeSelect.value = theme;
+    }
 
-    <div class="notes-body">
-      <!-- Author Identity Bar -->
-      <div class="note-author-bar">
-        <label for="noteAuthorInput">Posting as</label>
-        <input type="text" id="noteAuthorInput" maxlength="60" placeholder="Your name (e.g. Ironash01)" autocomplete="name" />
-      </div>
+    applyTheme(localStorage.getItem("reader_theme") || "light");
+    themeSelect.addEventListener("change", () => applyTheme(themeSelect.value));
 
-      <!-- Add New Note Composer -->
-      <form class="note-composer" id="noteForm">
-        <div class="note-composer-row">
-          <select id="noteSectionSelect" aria-label="Tag paper section">
-            <option value="general">General / Whole Paper</option>
-          </select>
-          <input type="text" id="noteTitleInput" maxlength="160" placeholder="Note title (optional)..." autocomplete="off" />
-        </div>
-        <textarea id="noteContentInput" rows="3" maxlength="8000" placeholder="Write a shared note, revision reminder, or section feedback..." required></textarea>
-        <div class="note-composer-footer">
-          <span class="note-char-hint" id="noteComposerStatus">Shared with all readers</span>
-          <button type="submit" class="btn-primary note-submit-btn" id="submitNoteBtn">Post Note</button>
-        </div>
-      </form>
+    // Mobile TOC Toggle
+    tocToggleBtn.addEventListener("click", () => {
+      tocSidebar.classList.toggle("open");
+    });
 
-      <!-- Filter & Search Notes -->
-      <div class="notes-filter-bar">
-        <input type="search" id="notesSearchInput" placeholder="Filter notes..." autocomplete="off" />
-        <div class="view-mode-switch notes-scope-switch" id="notesScopeSwitch" role="group" aria-label="Filter notes by scope">
-          <button type="button" class="mode-btn active" data-scope="all">All</button>
-          <button type="button" class="mode-btn" data-scope="current">This Section</button>
-        </div>
-      </div>
+    // View Mode Toggle
+    modeSectionBtn.addEventListener("click", () => {
+      viewMode = "section";
+      modeSectionBtn.classList.add("active");
+      modeFullBtn.classList.remove("active");
+      readerShell.classList.remove("retain-format");
+      sectionNavBar.style.display = "flex";
+      renderView();
+    });
 
-      <!-- Shared Notes List -->
-      <div class="notes-list" id="notesList">
-        <div class="notes-empty-state">Loading shared notes...</div>
-      </div>
-    </div>
-  </aside>
+    modeFullBtn.addEventListener("click", () => {
+      viewMode = "full";
+      modeFullBtn.classList.add("active");
+      modeSectionBtn.classList.remove("active");
+      readerShell.classList.add("retain-format");
+      sectionNavBar.style.display = "none";
+      renderView();
+    });
 
-  <!-- Reader & Repository Settings Drawer -->
-  <aside class="drawer settings-drawer" id="settingsDrawer" aria-label="Settings" aria-hidden="true">
-    <div class="drawer-header">
-      <div>
-        <h3>Reader &amp; Sync Settings</h3>
-        <p class="drawer-subtitle">Formatting, display &amp; GitHub source</p>
-      </div>
-      <button class="icon-btn" id="closeSettingsBtn" aria-label="Close Settings">&times;</button>
-    </div>
+    // Update Shared Notes link with currently active section context
+    function updateNotesLinkSection(sectionTitle) {
+      if (!sharedNotesLink) return;
+      if (sectionTitle && sectionTitle !== "Document Start") {
+        sharedNotesLink.href = `notes.html?section=${encodeURIComponent(sectionTitle)}`;
+      } else {
+        sharedNotesLink.href = "notes.html";
+      }
+    }
 
-    <div class="settings-body">
-      <!-- Document Formatting Mode -->
-      <div class="setting-group">
-        <label class="setting-label">Document Formatting Mode</label>
-        <div class="segmented-grid cols-3" id="settingsFormatSelector">
-          <button type="button" class="seg-btn active" data-format-val="auto">Auto</button>
-          <button type="button" class="seg-btn" data-format-val="mobile">Mobile</button>
-          <button type="button" class="seg-btn" data-format-val="word">Word Format</button>
-        </div>
-        <p class="setting-help"><strong>Auto</strong> retains original Word formatting (fonts, margins, spacing &amp; page layout) on tablet and desktop screens (&ge;768px), while using reflowable sections on phones.</p>
-      </div>
+    // Sync Live Note Count Badge
+    async function syncNotesBadge() {
+      try {
+        const res = await fetch(NOTES_API, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const notes = Array.isArray(data) ? data : Array.isArray(data.notes) ? data.notes : [];
+        notesCountBadge.textContent = notes.length;
+      } catch (err) {
+        console.warn("Notes count badge unavailable:", err);
+      }
+    }
 
-      <hr class="settings-divider" />
+    // Parse ArrayBuffer with Mammoth.js strictly by Word Heading Styles
+    async function parseDocxBuffer(arrayBuffer) {
+      const options = {
+        styleMap: [
+          "p[style-name='Title'] => h1.doc-title:fresh",
+          "p[style-name='Subtitle'] => h2.doc-subtitle:fresh",
+          "p[style-name='Heading 1'] => h1:fresh",
+          "p[style-name='Heading 2'] => h2:fresh",
+          "p[style-name='Heading 3'] => h3:fresh",
+          "p[style-name='Heading 4'] => h4:fresh"
+        ]
+      };
 
-      <!-- Theme Selector -->
-      <div class="setting-group">
-        <label class="setting-label">App Color Theme</label>
-        <div class="segmented-grid cols-3" id="themeSelector">
-          <button type="button" class="seg-btn active" data-theme-val="light">
-            <span class="swatch light"></span> Light
-          </button>
-          <button type="button" class="seg-btn" data-theme-val="sepia">
-            <span class="swatch sepia"></span> Sepia
-          </button>
-          <button type="button" class="seg-btn" data-theme-val="dark">
-            <span class="swatch dark"></span> Dark
-          </button>
-        </div>
-      </div>
+      const result = await mammoth.convertToHtml({ arrayBuffer }, options);
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(result.value, "text/html");
 
-      <!-- Font Family (Mobile Reader) -->
-      <div class="setting-group">
-        <label class="setting-label">Mobile View Typeface</label>
-        <div class="segmented-grid cols-2" id="fontSelector">
-          <button type="button" class="seg-btn active" data-font-val="serif" style="font-family: 'Lora', Georgia, serif;">
-            Academic Serif
-          </button>
-          <button type="button" class="seg-btn" data-font-val="sans" style="font-family: 'Inter', sans-serif;">
-            Clean Sans
-          </button>
-        </div>
-      </div>
+      sections = [];
+      let currentSection = {
+        id: "section-0",
+        title: "Document Start",
+        level: 1,
+        nodes: []
+      };
 
-      <!-- Font Size (Mobile Reader) -->
-      <div class="setting-group">
-        <label class="setting-label">Mobile View Text Size</label>
-        <div class="segmented-grid cols-4" id="sizeSelector">
-          <button type="button" class="seg-btn" data-size-val="sm">S</button>
-          <button type="button" class="seg-btn active" data-size-val="md">M</button>
-          <button type="button" class="seg-btn" data-size-val="lg">L</button>
-          <button type="button" class="seg-btn" data-size-val="xl">XL</button>
-        </div>
-      </div>
+      let inReferences = false;
 
-      <!-- Line Spacing (Mobile Reader) -->
-      <div class="setting-group">
-        <label class="setting-label">Mobile View Line Spacing</label>
-        <div class="segmented-grid cols-3" id="leadingSelector">
-          <button type="button" class="seg-btn" data-leading-val="compact">Compact</button>
-          <button type="button" class="seg-btn active" data-leading-val="comfortable">Normal</button>
-          <button type="button" class="seg-btn" data-leading-val="relaxed">Relaxed</button>
-        </div>
-      </div>
+      Array.from(doc.body.children).forEach((el) => {
+        const tag = el.tagName.toUpperCase();
+        if (["H1", "H2", "H3", "H4"].includes(tag)) {
+          if (currentSection.nodes.length > 0 || sections.length > 0) {
+            sections.push(currentSection);
+          }
+          const headingText = el.textContent.replace(/\s+/g, " ").trim() || "Untitled Section";
+          inReferences = /^(references|bibliography)$/i.test(headingText);
+          currentSection = {
+            id: `section-${sections.length}`,
+            title: headingText,
+            level: Number(tag.replace("H", "")),
+            nodes: [el.outerHTML]
+          };
+        } else {
+          if (inReferences && tag === "P" && el.textContent.trim().length > 0) {
+            el.classList.add("apa-reference");
+          }
+          currentSection.nodes.push(el.outerHTML);
+        }
+      });
 
-      <hr class="settings-divider" />
+      if (currentSection.nodes.length > 0 || sections.length === 0) {
+        sections.push(currentSection);
+      }
 
-      <!-- GitHub Repository Config -->
-      <div class="setting-group">
-        <label class="setting-label">GitHub Repository Source</label>
-        <div class="form-row">
-          <label for="repoOwnerInput">Owner</label>
-          <input type="text" id="repoOwnerInput" value="Ironash01" />
-        </div>
-        <div class="form-row">
-          <label for="repoNameInput">Repository</label>
-          <input type="text" id="repoNameInput" value="research_wound2romance" />
-        </div>
-        <div class="form-row-split">
-          <div class="form-row">
-            <label for="repoBranchInput">Branch</label>
-            <input type="text" id="repoBranchInput" value="main" />
+      activeSectionIndex = 0;
+      handleIncomingSectionParam();
+      renderToc();
+      renderView();
+    }
+
+    // Handle ?section=... query parameter when returning from notes.html
+    function handleIncomingSectionParam() {
+      const target = new URLSearchParams(window.location.search).get("section");
+      if (!target) return;
+
+      const idx = sections.findIndex(
+        (s) => s.title.trim().toLowerCase() === target.trim().toLowerCase()
+      );
+      if (idx !== -1) {
+        activeSectionIndex = idx;
+      }
+    }
+
+    function renderToc() {
+      tocList.innerHTML = "";
+      sections.forEach((sec, idx) => {
+        const li = document.createElement("li");
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `toc-btn level-${sec.level} ${idx === activeSectionIndex ? "active" : ""}`;
+        btn.textContent = sec.title;
+        btn.addEventListener("click", () => {
+          activeSectionIndex = idx;
+          tocSidebar.classList.remove("open");
+          renderToc();
+          renderView();
+          if (viewMode === "full") {
+            const targetHeading = document.getElementById(sec.id);
+            if (targetHeading) {
+              targetHeading.scrollIntoView({ behavior: "smooth", block: "start" });
+            }
+          } else {
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }
+        });
+        li.appendChild(btn);
+        tocList.appendChild(li);
+      });
+    }
+
+    function renderView() {
+      if (!sections.length) return;
+      const activeSec = sections[activeSectionIndex] || sections[0];
+      updateNotesLinkSection(activeSec.title);
+
+      if (viewMode === "full") {
+        manuscriptContent.innerHTML = sections
+          .map((sec) => `<div id="${sec.id}">${sec.nodes.join("")}</div>`)
+          .join("");
+        const target = document.getElementById(activeSec.id);
+        if (target && new URLSearchParams(window.location.search).has("section")) {
+          target.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+        return;
+      }
+
+      currentSectionLabel.textContent = `Section ${activeSectionIndex + 1} of ${sections.length}: ${activeSec.title}`;
+      prevSectionBtn.disabled = activeSectionIndex === 0;
+      nextSectionBtn.disabled = activeSectionIndex >= sections.length - 1;
+      manuscriptContent.innerHTML = activeSec.nodes.join("");
+    }
+
+    prevSectionBtn.addEventListener("click", () => {
+      if (activeSectionIndex > 0) {
+        activeSectionIndex -= 1;
+        renderToc();
+        renderView();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    });
+
+    nextSectionBtn.addEventListener("click", () => {
+      if (activeSectionIndex < sections.length - 1) {
+        activeSectionIndex += 1;
+        renderToc();
+        renderView();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    });
+
+    async function loadFromGitHub() {
+      manuscriptContent.innerHTML = `<div class="status-banner">Syncing docs/main.docx from GitHub...</div>`;
+      try {
+        const res = await fetch(`${DOCX_URL}?t=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const buffer = await res.arrayBuffer();
+        await parseDocxBuffer(buffer);
+      } catch (err) {
+        manuscriptContent.innerHTML = `
+          <div class="status-banner">
+            Could not fetch docs/main.docx (${err.message}). Use <strong>Open .docx</strong> to load a local copy.
           </div>
-          <div class="form-row">
-            <label for="repoPathInput">File Path</label>
-            <input type="text" id="repoPathInput" value="docs/main.docx" />
-          </div>
-        </div>
-        <div class="form-row">
-          <label for="githubTokenInput">GitHub Token <span class="opt-hint">(Optional — for private repo)</span></label>
-          <input type="password" id="githubTokenInput" placeholder="ghp_xxxxxxxxxxxx" autocomplete="off" />
-        </div>
-        <div class="repo-btn-row">
-          <button type="button" class="btn-primary full" id="saveRepoConfigBtn">Save &amp; Sync Now</button>
-          <button type="button" class="btn-ghost" id="resetRepoConfigBtn" title="Reset to default">Reset</button>
-        </div>
-      </div>
+        `;
+      }
+    }
 
-      <hr class="settings-divider" />
+    reloadDocBtn.addEventListener("click", loadFromGitHub);
 
-      <!-- Local .docx Preview -->
-      <div class="setting-group">
-        <label class="setting-label">Local Draft Preview</label>
-        <p class="setting-help">Test a local <code>.docx</code> file on your device before pushing to GitHub.</p>
-        <label class="file-upload-label full">
-          <input type="file" id="settingsFileInput" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
-          <span>Upload Local .docx File</span>
-        </label>
-      </div>
+    localDocxInput.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const buffer = await file.arrayBuffer();
+      await parseDocxBuffer(buffer);
+    });
 
-      <!-- Commit Details Box -->
-      <div class="commit-info-box" id="commitInfoBox">
-        <div class="commit-info-title">Latest Sync Metadata</div>
-        <div id="commitInfoDetails">Waiting for initial sync...</div>
-      </div>
-    </div>
-  </aside>
-
-  <script src="./app.js"></script>
+    loadFromGitHub();
+    syncNotesBadge();
+  </script>
 </body>
 </html>

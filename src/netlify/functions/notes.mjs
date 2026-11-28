@@ -1,186 +1,105 @@
 import { getStore } from "@netlify/blobs";
 
-const STORE_NAME = "w2r-shared-notes";
-const NOTES_KEY = "notes-list";
+const STORE_NAME = "research-notes";
+const NOTES_KEY = "all-notes";
 
-const BASE_HEADERS = {
-  "Content-Type": "application/json; charset=utf-8",
-  "Cache-Control": "no-store, no-cache, must-revalidate",
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type"
-};
-
-function jsonResponse(payload, status = 200) {
-  return new Response(JSON.stringify(payload), {
+function jsonResponse(data, status = 200) {
+  return new Response(JSON.stringify(data), {
     status,
-    headers: BASE_HEADERS
+    headers: {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type"
+    }
   });
-}
-
-function sanitizeText(val, maxLen = 4000) {
-  if (typeof val !== "string") return "";
-  return val.replace(/\r\n/g, "\n").trim().slice(0, maxLen);
-}
-
-async function readNotes(store) {
-  try {
-    const data = await store.get(NOTES_KEY, { type: "json" });
-    return Array.isArray(data) ? data : [];
-  } catch {
-    return [];
-  }
 }
 
 export default async (req) => {
   if (req.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: BASE_HEADERS });
+    return jsonResponse({ ok: true }, 204);
   }
 
-  let store;
+  const store = getStore({ name: STORE_NAME, consistency: "strong" });
+  const existing = (await store.get(NOTES_KEY, { type: "json" })) || [];
+  const notes = Array.isArray(existing) ? existing : [];
+
+  if (req.method === "GET") {
+    return jsonResponse(notes, 200);
+  }
+
+  let body = {};
   try {
-    store = getStore({ name: STORE_NAME, consistency: "strong" });
-  } catch (err) {
-    return jsonResponse(
-      {
-        ok: false,
-        error: "Netlify Blobs database is unavailable in this environment.",
-        details: err?.message || String(err)
-      },
-      503
-    );
+    body = await req.json();
+  } catch {
+    body = {};
   }
 
-  try {
-    // GET: Fetch all shared notes
-    if (req.method === "GET") {
-      const notes = await readNotes(store);
-      return jsonResponse({
-        ok: true,
-        storage: "netlify-blobs",
-        notes
-      });
+  const url = new URL(req.url);
+  const queryId = url.searchParams.get("id");
+
+  if (req.method === "POST") {
+    const text = (body.text ?? body.content ?? "").trim();
+    if (!text) {
+      return jsonResponse({ error: "Note text is required." }, 400);
     }
 
-    // POST: Create a new shared note
-    if (req.method === "POST") {
-      const body = await req.json().catch(() => ({}));
-      const content = sanitizeText(body.content, 8000);
-      if (!content) {
-        return jsonResponse({ ok: false, error: "Note content cannot be empty." }, 400);
-      }
+    const now = new Date().toISOString();
+    const newNote = {
+      id: crypto.randomUUID(),
+      author: (body.author || "Anonymous").trim().slice(0, 60),
+      section: (body.section || "Whole Paper").trim(),
+      text,
+      content: text,
+      createdAt: now,
+      updatedAt: now
+    };
 
-      const title = sanitizeText(body.title, 160);
-      const author = sanitizeText(body.author, 60) || "Anonymous";
-      const sectionId = sanitizeText(body.sectionId, 120) || "general";
-      const sectionTitle = sanitizeText(body.sectionTitle, 180) || "General / Whole Paper";
-
-      const notes = await readNotes(store);
-      const now = new Date().toISOString();
-      const newNote = {
-        id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-        title,
-        content,
-        sectionId,
-        sectionTitle,
-        author,
-        createdAt: now,
-        updatedAt: null,
-        updatedBy: null
-      };
-
-      const updatedNotes = [newNote, ...notes].slice(0, 500);
-      await store.setJSON(NOTES_KEY, updatedNotes);
-
-      return jsonResponse(
-        {
-          ok: true,
-          storage: "netlify-blobs",
-          note: newNote,
-          notes: updatedNotes
-        },
-        201
-      );
-    }
-
-    // PUT: Edit an existing shared note (open collaboration: anyone can edit)
-    if (req.method === "PUT") {
-      const body = await req.json().catch(() => ({}));
-      const id = sanitizeText(body.id, 120);
-      const content = sanitizeText(body.content, 8000);
-
-      if (!id) {
-        return jsonResponse({ ok: false, error: "Missing note id." }, 400);
-      }
-      if (!content) {
-        return jsonResponse({ ok: false, error: "Note content cannot be empty." }, 400);
-      }
-
-      const notes = await readNotes(store);
-      const idx = notes.findIndex((n) => n && n.id === id);
-      if (idx === -1) {
-        return jsonResponse({ ok: false, error: "Note not found (it may have been deleted)." }, 404);
-      }
-
-      const existing = notes[idx];
-      const editor = sanitizeText(body.editor || body.author, 60) || "Anonymous";
-      const updatedNote = {
-        ...existing,
-        title: body.title !== undefined ? sanitizeText(body.title, 160) : existing.title,
-        content,
-        sectionId: body.sectionId !== undefined ? sanitizeText(body.sectionId, 120) || "general" : existing.sectionId,
-        sectionTitle:
-          body.sectionTitle !== undefined
-            ? sanitizeText(body.sectionTitle, 180) || "General / Whole Paper"
-            : existing.sectionTitle,
-        updatedAt: new Date().toISOString(),
-        updatedBy: editor
-      };
-
-      const updatedNotes = [...notes];
-      updatedNotes[idx] = updatedNote;
-      await store.setJSON(NOTES_KEY, updatedNotes);
-
-      return jsonResponse({
-        ok: true,
-        storage: "netlify-blobs",
-        note: updatedNote,
-        notes: updatedNotes
-      });
-    }
-
-    // DELETE: Remove a shared note
-    if (req.method === "DELETE") {
-      const url = new URL(req.url);
-      let id = sanitizeText(url.searchParams.get("id"), 120);
-      if (!id) {
-        const body = await req.json().catch(() => ({}));
-        id = sanitizeText(body.id, 120);
-      }
-      if (!id) {
-        return jsonResponse({ ok: false, error: "Missing note id." }, 400);
-      }
-
-      const notes = await readNotes(store);
-      const updatedNotes = notes.filter((n) => n && n.id !== id);
-      await store.setJSON(NOTES_KEY, updatedNotes);
-
-      return jsonResponse({
-        ok: true,
-        storage: "netlify-blobs",
-        notes: updatedNotes
-      });
-    }
-
-    return jsonResponse({ ok: false, error: "Method not allowed." }, 405);
-  } catch (err) {
-    return jsonResponse(
-      {
-        ok: false,
-        error: "Failed to process note request.",
-        details: err?.message || String(err)
-      },
-      500
-    );
+    notes.unshift(newNote);
+    await store.setJSON(NOTES_KEY, notes);
+    return jsonResponse(newNote, 201);
   }
+
+  if (req.method === "PUT") {
+    const id = queryId || body.id;
+    if (!id) {
+      return jsonResponse({ error: "Note id is required." }, 400);
+    }
+
+    const idx = notes.findIndex((n) => n.id === id);
+    if (idx === -1) {
+      return jsonResponse({ error: "Note not found." }, 404);
+    }
+
+    const updatedText = (body.text ?? body.content ?? notes[idx].text ?? "").trim();
+    if (!updatedText) {
+      return jsonResponse({ error: "Note text cannot be empty." }, 400);
+    }
+
+    notes[idx] = {
+      ...notes[idx],
+      author: body.author ? body.author.trim().slice(0, 60) : notes[idx].author,
+      section: body.section ? body.section.trim() : notes[idx].section,
+      text: updatedText,
+      content: updatedText,
+      updatedAt: new Date().toISOString()
+    };
+
+    await store.setJSON(NOTES_KEY, notes);
+    return jsonResponse(notes[idx], 200);
+  }
+
+  if (req.method === "DELETE") {
+    const id = queryId || body.id;
+    if (!id) {
+      return jsonResponse({ error: "Note id is required." }, 400);
+    }
+
+    const filtered = notes.filter((n) => n.id !== id);
+    await store.setJSON(NOTES_KEY, filtered);
+    return jsonResponse({ deleted: id }, 200);
+  }
+
+  return jsonResponse({ error: "Method not allowed." }, 405);
 };
