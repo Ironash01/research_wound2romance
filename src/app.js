@@ -2045,14 +2045,67 @@ searchPrevBtn.addEventListener("click", () => {
 /* =========================================================
    LOAD DOCUMENT (LOCAL LIVE SERVER FIRST, THEN GITHUB)
    ========================================================= */
-async function processDocxArrayBuffer(buffer, sourceLabel) {
+let loadedDocxSha = "";
+let loadedDocxAt = 0;
+let loadedDocxSourceLabel = "Synced with GitHub";
+let docxSyncTimer = null;
+let docxCheckInFlight = false;
+let lastDocxCheckAt = 0;
+
+const DOCX_SYNC_INTERVAL_MS = 5 * 60 * 1000;
+const DOCX_CHECK_THROTTLE_MS = 60 * 1000;
+
+function formatRelativeTime(ts) {
+  if (!ts) return "just now";
+  const diff = Math.max(0, Date.now() - ts);
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return "just now";
+  if (mins === 1) return "1 min ago";
+  if (mins < 60) return `${mins} min ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs === 1) return "1 hr ago";
+  if (hrs < 24) return `${hrs} hrs ago`;
+  const days = Math.floor(hrs / 24);
+  return days === 1 ? "1 day ago" : `${days} days ago`;
+}
+
+function refreshSyncStatus() {
+  if (!syncStatus) return;
+  const shortSha = loadedDocxSha ? loadedDocxSha.slice(0, 7) : "";
+  const rel = formatRelativeTime(loadedDocxAt);
+  syncStatus.textContent = shortSha
+    ? `${loadedDocxSourceLabel} · ${shortSha} · ${rel}`
+    : `${loadedDocxSourceLabel} · ${rel}`;
+  syncStatus.title = loadedDocxSha
+    ? `Manuscript commit ${loadedDocxSha} — checked ${new Date(loadedDocxAt).toLocaleString()}`
+    : "";
+}
+
+async function processDocxArrayBuffer(buffer, sourceLabel, options = {}) {
+  const previousTitle =
+    options.preserveSection && sections[currentSectionIndex]
+      ? sections[currentSectionIndex].title
+      : "";
+
   rawDocxBuffer = buffer;
   parsedDocxCache = null;
   wordRendered = false;
 
   await buildSectionsFromDocx(buffer);
+
+  if (previousTitle) {
+    const idx = sections.findIndex(
+      (s) => s.title.trim().toLowerCase() === previousTitle.trim().toLowerCase()
+    );
+    if (idx !== -1) currentSectionIndex = idx;
+  }
+
+  loadedDocxSha = options.sha || "";
+  loadedDocxAt = Date.now();
+  loadedDocxSourceLabel = sourceLabel;
+
   loaderBanner.classList.add("hidden");
-  syncStatus.textContent = sourceLabel;
+  refreshSyncStatus();
   syncModeButtons();
   await applyResolvedViewMode();
 }
@@ -2075,7 +2128,7 @@ async function tryFetchLocalDocx() {
 // busters, so a freshly pushed docs/main.docx can keep serving the old copy.
 // Pin the download to the latest commit SHA (its CDN key changes on every push),
 // with the GitHub contents API as a fresh-content fallback.
-async function fetchLatestDocxBuffer() {
+async function getLatestDocxCommitSha() {
   try {
     const commitRes = await fetch(
       `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/commits?path=${encodeURIComponent(
@@ -2083,19 +2136,32 @@ async function fetchLatestDocxBuffer() {
       )}&sha=${encodeURIComponent(REPO_BRANCH)}&per_page=1`,
       { headers: { Accept: "application/vnd.github+json" }, cache: "no-store" }
     );
-    if (commitRes.ok) {
-      const commits = await commitRes.json();
-      const sha = Array.isArray(commits) && commits[0] ? commits[0].sha : "";
-      if (sha) {
-        const pinnedRes = await fetch(
-          `https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${sha}/${DOCX_PATH}`,
-          { cache: "no-store" }
-        );
-        if (pinnedRes.ok) return await pinnedRes.arrayBuffer();
-      }
-    }
+    if (!commitRes.ok) return "";
+    const commits = await commitRes.json();
+    return Array.isArray(commits) && commits[0] ? commits[0].sha : "";
   } catch {
-    // Fall through to the contents API
+    return "";
+  }
+}
+
+async function fetchDocxAtCommit(sha) {
+  const res = await fetch(
+    `https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${sha}/${DOCX_PATH}`,
+    { cache: "no-store" }
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.arrayBuffer();
+}
+
+async function fetchLatestDocx(knownSha = "") {
+  const sha = knownSha || (await getLatestDocxCommitSha());
+
+  if (sha) {
+    try {
+      return { buffer: await fetchDocxAtCommit(sha), sha };
+    } catch {
+      // Fall through to the contents API below.
+    }
   }
 
   try {
@@ -2105,42 +2171,91 @@ async function fetchLatestDocxBuffer() {
       )}`,
       { headers: { Accept: "application/vnd.github.raw" }, cache: "no-store" }
     );
-    if (apiRes.ok) return await apiRes.arrayBuffer();
+    if (apiRes.ok) return { buffer: await apiRes.arrayBuffer(), sha };
   } catch {
-    // Fall through to the branch URL below
+    // Fall through to the branch URL below.
   }
 
   const fallbackRes = await fetch(`${REMOTE_DOCX_URL}?t=${Date.now()}`, { cache: "no-store" });
   if (!fallbackRes.ok) throw new Error(`HTTP ${fallbackRes.status}`);
-  return await fallbackRes.arrayBuffer();
+  return { buffer: await fallbackRes.arrayBuffer(), sha };
 }
 
-async function loadManuscript() {
-  loaderBanner.classList.remove("hidden");
-  syncStatus.textContent = "Loading...";
+async function loadManuscript(options = {}) {
+  const isBackground = Boolean(options.background);
+
+  if (!isBackground) {
+    loaderBanner.classList.remove("hidden");
+    syncStatus.textContent = "Loading...";
+  }
 
   if (IS_LOCAL_DEV) {
     loaderMessage.innerHTML = "Loading local <code>docs/main.docx</code>...";
     const localHit = await tryFetchLocalDocx();
     if (localHit) {
-      await processDocxArrayBuffer(localHit.buffer, localHit.label);
+      await processDocxArrayBuffer(localHit.buffer, localHit.label, options);
       return;
     }
   }
 
-  loaderMessage.innerHTML = "Fetching latest <code>docs/main.docx</code> from GitHub...";
-  syncStatus.textContent = "Syncing...";
+  if (!isBackground) {
+    loaderMessage.innerHTML = "Fetching latest <code>docs/main.docx</code> from GitHub...";
+    syncStatus.textContent = "Syncing...";
+  }
 
   try {
-    const buffer = await fetchLatestDocxBuffer();
-    await processDocxArrayBuffer(buffer, "Synced with GitHub");
+    const { buffer, sha } = await fetchLatestDocx(options.knownSha);
+    await processDocxArrayBuffer(buffer, "Synced with GitHub", { ...options, sha });
   } catch (err) {
     syncStatus.textContent = "Offline";
-    loaderMessage.innerHTML = `Could not fetch <code>docs/main.docx</code> (${err.message}). Click <strong>.docx</strong> in the top bar to open a local file.`;
+    if (!isBackground) {
+      loaderMessage.innerHTML = `Could not fetch <code>docs/main.docx</code> (${err.message}). Click <strong>.docx</strong> in the top bar to open a local file.`;
+    }
+    throw err;
   }
 }
 
-reloadBtn.addEventListener("click", loadManuscript);
+async function checkForDocxUpdate() {
+  if (IS_LOCAL_DEV || docxCheckInFlight) return;
+
+  const now = Date.now();
+  if (now - lastDocxCheckAt < DOCX_CHECK_THROTTLE_MS) return;
+  lastDocxCheckAt = now;
+
+  docxCheckInFlight = true;
+  try {
+    if (!rawDocxBuffer) {
+      await loadManuscript({ background: true });
+      return;
+    }
+
+    const sha = await getLatestDocxCommitSha();
+    if (!sha || sha === loadedDocxSha) return;
+
+    loadedDocxSourceLabel = "Updating manuscript";
+    refreshSyncStatus();
+    await loadManuscript({ background: true, preserveSection: true, knownSha: sha });
+  } catch (err) {
+    console.warn("Manuscript auto-sync check failed:", err);
+  } finally {
+    docxCheckInFlight = false;
+  }
+}
+
+function startDocxAutoSync() {
+  if (IS_LOCAL_DEV) return;
+
+  if (docxSyncTimer) clearInterval(docxSyncTimer);
+  docxSyncTimer = setInterval(checkForDocxUpdate, DOCX_SYNC_INTERVAL_MS);
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) checkForDocxUpdate();
+  });
+  window.addEventListener("focus", checkForDocxUpdate);
+  window.addEventListener("online", checkForDocxUpdate);
+}
+
+reloadBtn.addEventListener("click", () => loadManuscript({ preserveSection: true }));
 
 localFileInput.addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
@@ -2153,5 +2268,8 @@ localFileInput.addEventListener("change", async (e) => {
 
 // Boot
 syncModeButtons();
-loadManuscript();
+loadManuscript()
+  .catch(() => {})
+  .finally(startDocxAutoSync);
 syncNotesBadge();
+setInterval(refreshSyncStatus, 60 * 1000);
