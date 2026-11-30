@@ -1,5 +1,8 @@
-const REMOTE_DOCX_URL =
-  "https://raw.githubusercontent.com/Ironash01/research_wound2romance/main/docs/main.docx";
+const REPO_OWNER = "Ironash01";
+const REPO_NAME = "research_wound2romance";
+const REPO_BRANCH = "main";
+const DOCX_PATH = "docs/main.docx";
+const REMOTE_DOCX_URL = `https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_BRANCH}/${DOCX_PATH}`;
 const LOCAL_DOCX_CANDIDATES = ["./docs/main.docx", "./main.docx"];
 const NOTES_API = "/.netlify/functions/notes";
 const MOBILE_BREAKPOINT = 768;
@@ -2068,6 +2071,50 @@ async function tryFetchLocalDocx() {
   return null;
 }
 
+// GitHub's raw CDN caches files for ~5 minutes and ignores query-string cache
+// busters, so a freshly pushed docs/main.docx can keep serving the old copy.
+// Pin the download to the latest commit SHA (its CDN key changes on every push),
+// with the GitHub contents API as a fresh-content fallback.
+async function fetchLatestDocxBuffer() {
+  try {
+    const commitRes = await fetch(
+      `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/commits?path=${encodeURIComponent(
+        DOCX_PATH
+      )}&sha=${encodeURIComponent(REPO_BRANCH)}&per_page=1`,
+      { headers: { Accept: "application/vnd.github+json" }, cache: "no-store" }
+    );
+    if (commitRes.ok) {
+      const commits = await commitRes.json();
+      const sha = Array.isArray(commits) && commits[0] ? commits[0].sha : "";
+      if (sha) {
+        const pinnedRes = await fetch(
+          `https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${sha}/${DOCX_PATH}`,
+          { cache: "no-store" }
+        );
+        if (pinnedRes.ok) return await pinnedRes.arrayBuffer();
+      }
+    }
+  } catch {
+    // Fall through to the contents API
+  }
+
+  try {
+    const apiRes = await fetch(
+      `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/contents/${DOCX_PATH}?ref=${encodeURIComponent(
+        REPO_BRANCH
+      )}`,
+      { headers: { Accept: "application/vnd.github.raw" }, cache: "no-store" }
+    );
+    if (apiRes.ok) return await apiRes.arrayBuffer();
+  } catch {
+    // Fall through to the branch URL below
+  }
+
+  const fallbackRes = await fetch(`${REMOTE_DOCX_URL}?t=${Date.now()}`, { cache: "no-store" });
+  if (!fallbackRes.ok) throw new Error(`HTTP ${fallbackRes.status}`);
+  return await fallbackRes.arrayBuffer();
+}
+
 async function loadManuscript() {
   loaderBanner.classList.remove("hidden");
   syncStatus.textContent = "Loading...";
@@ -2085,9 +2132,7 @@ async function loadManuscript() {
   syncStatus.textContent = "Syncing...";
 
   try {
-    const res = await fetch(`${REMOTE_DOCX_URL}?t=${Date.now()}`, { cache: "no-store" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const buffer = await res.arrayBuffer();
+    const buffer = await fetchLatestDocxBuffer();
     await processDocxArrayBuffer(buffer, "Synced with GitHub");
   } catch (err) {
     syncStatus.textContent = "Offline";
